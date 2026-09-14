@@ -388,9 +388,6 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   // Return the traits of this climate device.
   climate::ClimateTraits traits() override;
 
-  // Switch the climate device to the given climate action.
-  void switch_to_action_(climate::ClimateAction action);
-
   // Switch the climate device to the given custom fan mode.
   void switch_to_custom_fan_mode_(std::string custom_fan_mode);
 

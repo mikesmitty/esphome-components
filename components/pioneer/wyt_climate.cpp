@@ -244,7 +244,6 @@ void WytClimate::refresh() {
   this->command = this->command_from_response(this->state_);
 
   this->switch_to_mode_(this->mode);
-  this->switch_to_action_(this->action);
   if (this->has_custom_fan_mode())
     this->switch_to_custom_fan_mode_(this->get_custom_fan_mode());
   else if (this->fan_mode.has_value())
@@ -282,6 +281,8 @@ void WytClimate::control(const climate::ClimateCall &call) {
   }
   */
 
+  climate::ClimateMode previous_mode = this->mode;
+
   if (call.get_mode().has_value())
     this->mode = *call.get_mode();
   if (call.get_fan_mode().has_value()) {
@@ -299,6 +300,20 @@ void WytClimate::control(const climate::ClimateCall &call) {
 
   // make any changes happen
   this->refresh();
+
+  if (this->mode != previous_mode) {
+    // Keep the reported action consistent with the new mode until the next poll reports what the unit is actually
+    // doing. The compressor takes a while to (re)start, so anything other than off is reported as idle for now.
+    if (this->mode == climate::CLIMATE_MODE_OFF) {
+      this->action = climate::CLIMATE_ACTION_OFF;
+    } else {
+      this->action = climate::CLIMATE_ACTION_IDLE;
+    }
+  }
+
+  // ClimateCall::perform() does not publish, so without this Home Assistant would only learn about the change once
+  // the busy window expires and a poll reports it.
+  this->publish_state();
 }
 
 climate::ClimateTraits WytClimate::traits() {
@@ -326,14 +341,6 @@ climate::ClimateTraits WytClimate::traits() {
   traits.set_visual_current_temperature_step(1.0);
 
   return traits;
-}
-
-void WytClimate::switch_to_action_(climate::ClimateAction action) {
-  if (action == this->get_action()) {
-    ESP_LOGI(TAG, "Already showing target action %s", climate::climate_action_to_string(action));
-    return;
-  }
-  this->action = this->get_action();
 }
 
 void WytClimate::switch_to_fan_mode_(climate::ClimateFanMode fan_mode) {
