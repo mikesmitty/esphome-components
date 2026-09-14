@@ -40,6 +40,7 @@ void WytClimate::setup() {
   this->swing_mode = this->get_swing_mode();
   this->target_temperature = this->get_setpoint();
   this->current_temperature = this->get_temperature();
+  this->mismatch_polls_ = 0;
 
   this->publish_state();
 }
@@ -105,15 +106,28 @@ bool WytClimate::query_state_(bool read_only) {
   // Only update control properties if the device state has actually changed.
   // This prevents overwriting the optimistic state set by Home Assistant with
   // the 'old' state from the device during the transition period.
+  //
+  // The exception is when the unit keeps reporting settings that disagree with what we last commanded. The command
+  // was most likely dropped, so after WYT_RESYNC_MISMATCH_POLLS consecutive polls the local state is resynced from
+  // the unit instead of leaving Home Assistant showing a state the unit never entered. Tolerating a single
+  // mismatched poll avoids reverting on one stale response.
+  bool resync = false;
+  if (this->local_state_matches_device_()) {
+    this->mismatch_polls_ = 0;
+  } else if (++this->mismatch_polls_ >= WYT_RESYNC_MISMATCH_POLLS) {
+    ESP_LOGW(TAG, "Unit state disagrees with commanded state after %u polls, resyncing", this->mismatch_polls_);
+    this->mismatch_polls_ = 0;
+    resync = true;
+  }
 
   // 1. Mode (Power + Mode)
-  if (new_state.power != old_state.power || new_state.mode != old_state.mode) {
+  if (resync || new_state.power != old_state.power || new_state.mode != old_state.mode) {
     changed = true;
     this->update_property_(this->mode, this->get_mode(), changed);
   }
 
   // 2. Fan Mode (FanSpeed + Mute + Turbo)
-  if (new_state.fan_speed != old_state.fan_speed || new_state.mute != old_state.mute ||
+  if (resync || new_state.fan_speed != old_state.fan_speed || new_state.mute != old_state.mute ||
       new_state.turbo != old_state.turbo) {
     changed = true;
     auto f_mode = this->get_pioneer_fan_mode();
@@ -138,14 +152,16 @@ bool WytClimate::query_state_(bool read_only) {
   }
 
   // 3. Swing Mode (H + V Flow + LeftRight/UpDown specific flows)
-  if (new_state.horizontal_flow != old_state.horizontal_flow || new_state.vertical_flow != old_state.vertical_flow ||
-      new_state.left_right_flow != old_state.left_right_flow || new_state.up_down_flow != old_state.up_down_flow) {
+  if (resync || new_state.horizontal_flow != old_state.horizontal_flow ||
+      new_state.vertical_flow != old_state.vertical_flow || new_state.left_right_flow != old_state.left_right_flow ||
+      new_state.up_down_flow != old_state.up_down_flow) {
     changed = true;
     this->update_property_(this->swing_mode, this->get_swing_mode(), changed);
   }
 
   // 4. Target Temperature (Setpoint Whole + Half)
-  if (new_state.setpoint_whole != old_state.setpoint_whole ||
+  // A resync leaves the target alone while the unit is off so a setpoint chosen ahead of turning it on survives.
+  if ((resync && new_state.power) || new_state.setpoint_whole != old_state.setpoint_whole ||
       new_state.setpoint_half_digit != old_state.setpoint_half_digit) {
     changed = true;
     this->update_property_(this->target_temperature, this->get_setpoint(), changed);
@@ -179,6 +195,25 @@ template<typename T> void WytClimate::update_property_(T &property, const T &val
     property = value;
     flag = true;
   }
+}
+
+bool WytClimate::local_state_matches_device_() {
+  if (this->mode != this->get_mode())
+    return false;
+  if (this->swing_mode != this->get_swing_mode())
+    return false;
+  // The target temperature is only checked while the unit is on, see query_state_()
+  if (this->state_.power && this->target_temperature != this->get_setpoint())
+    return false;
+
+  // Mirror the fan mode mapping in query_state_(): a standard mode wins over a custom one
+  auto f_mode = this->get_pioneer_fan_mode();
+  if (f_mode.has_value())
+    return !this->has_custom_fan_mode() && this->fan_mode == f_mode;
+  auto c_f_mode = this->get_pioneer_custom_fan_mode();
+  if (c_f_mode.has_value())
+    return this->has_custom_fan_mode() && this->get_custom_fan_mode() == c_f_mode.value();
+  return !this->has_custom_fan_mode();
 }
 
 void WytClimate::update_sensors_() {
@@ -560,6 +595,8 @@ void WytClimate::send_command(SetCommand &command) {
   when changing multiple options in quick succession.
   */
   this->busy_ = this->command_delay_;
+  // A new command starts a new transition, so restart the disagreement count
+  this->mismatch_polls_ = 0;
 }
 
 StateResponse WytClimate::response_from_bytes(const uint8_t buffer[WYT_QUERY_RESPONSE_SIZE]) {

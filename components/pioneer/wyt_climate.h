@@ -23,6 +23,8 @@ static const uint8_t WYT_HEADER_SIZE = 5;
 static const uint8_t WYT_QUERY_COMMAND_SIZE = 8;
 static const uint8_t WYT_QUERY_RESPONSE_SIZE = 61;
 static const uint8_t WYT_STATE_COMMAND_SIZE = 35;
+// Consecutive polls where the unit disagrees with the commanded settings before local state is resynced from the unit
+static const uint8_t WYT_RESYNC_MISMATCH_POLLS = 2;
 
 enum class Source : uint8_t {
   Controller = 0x00,
@@ -358,6 +360,7 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
 
   uint8_t busy_{0};
   uint8_t command_delay_{2};
+  uint8_t mismatch_polls_{0};
 
   // The current state of the extra sensors
   bool defrosting_{false};
@@ -406,6 +409,9 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
 
   // Get the current state of the climate device
   bool query_state_(bool read_only = false);
+
+  // Check whether the settings we report agree with what the unit reports
+  bool local_state_matches_device_();
 
   StateResponse response_from_bytes(const uint8_t buffer[WYT_QUERY_RESPONSE_SIZE]);
   uint8_t response_checksum(const uint8_t buffer[WYT_QUERY_RESPONSE_SIZE]);
