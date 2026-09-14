@@ -728,6 +728,9 @@ IrFanCommand WytClimate::get_fan_command_from_state() {
   command.mute = this->state_.mute;  // AKA silent mode
   command.horizontal_swing = this->state_.horizontal_flow ? IrSwing::On : IrSwing::Off;
   command.vertical_swing = this->state_.vertical_flow ? IrSwing::On : IrSwing::Off;
+  // Byte 8 is 0xC0 in every FAN message captured from the factory remote, regardless of the other settings in the
+  // message. The unit silently ignores the whole transmission without it.
+  command.unknown5 = 0xC0;
   return command;
 }
 

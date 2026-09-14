@@ -109,7 +109,7 @@ typedef union {
     uint8_t unknown4 : 2;
     IrSwing vertical_swing : 3;
     IrSwing horizontal_swing : 3;
-    // 08
+    // 08 - Always 0xC0 in every captured FAN message, independent of the other settings
     uint8_t unknown5;
     // 09
     uint8_t unknown6;
