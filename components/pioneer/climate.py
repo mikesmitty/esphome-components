@@ -85,6 +85,7 @@ CONFIG_SCHEMA = cv.All(
 )
 
 RemoteTempAction = pioneer_wyt_ns.class_("RemoteTempAction", automation.Action)
+FollowMeOffAction = pioneer_wyt_ns.class_("FollowMeOffAction", automation.Action)
 DisplayToggleAction = pioneer_wyt_ns.class_("DisplayToggleAction", automation.Action)
 BeeperOnAction = pioneer_wyt_ns.class_("BeeperOnAction", automation.Action)
 BeeperOffAction = pioneer_wyt_ns.class_("BeeperOffAction", automation.Action)
@@ -100,6 +101,11 @@ PIONEER_WYT_REMOTE_TEMP_MAX = 37  # FIXME
 PIONEER_WYT_REMOTE_TEMP_SCHEMA = cv.Schema(
     {
         cv.Required(CONF_TEMPERATURE): cv.templatable(cv.temperature),
+        cv.Optional(CONF_BEEPER, default=False): cv.templatable(cv.boolean),
+    }
+)
+PIONEER_WYT_FOLLOW_ME_OFF_SCHEMA = cv.Schema(
+    {
         cv.Optional(CONF_BEEPER, default=False): cv.templatable(cv.boolean),
     }
 )
@@ -139,6 +145,12 @@ async def remote_temp_to_code(var, config, args):
     cg.add(var.set_beeper(template_))
     template_ = await cg.templatable(config[CONF_TEMPERATURE], args, cg.float_)
     cg.add(var.set_temperature(template_))
+
+
+@register_action("follow_me_off", FollowMeOffAction, PIONEER_WYT_FOLLOW_ME_OFF_SCHEMA)
+async def follow_me_off_to_code(var, config, args):
+    template_ = await cg.templatable(config[CONF_BEEPER], args, cg.bool_)
+    cg.add(var.set_beeper(template_))
 
 
 @register_action(

@@ -42,11 +42,10 @@ uart:
   parity: EVEN
 
 # Optional I Feel/Follow Me support via IR transmitter (remote temperature sensor support)
-# This feature is still in an alpha-ish state at the moment. The IR protocol as used by the
-# remote has been fully decoded, but I'm not certain the feature is activated in the unit.
-# Even with the original remote it seems to have no real effect. The temp indicated doesn't
-# change what's shown in the pioneer app and the unit doesn't react aside from a beep
-# acknowledging the IR command was received.
+# The IR protocol used by the remote has been fully decoded and follow me has been reported
+# working end-to-end (the unit changes its output to chase the transmitted temperature), but
+# treat it as beta. Note the unit beeps to acknowledge every IR message, including ones it
+# ignores, so a beep on its own does not mean the temperature was accepted.
 remote_transmitter:
   pin: # Hardware-dependent
   carrier_duty_percent: 50%
@@ -60,6 +59,11 @@ sensor:
             # Requires conversion from fahrenheit to celsius (if needed) at the moment
             temperature: !lambda "return fahrenheit_to_celsius(x);"
             # beeper: false
+
+# Follow me stays active until the unit is told otherwise. To hand control back to the unit's
+# own sensor (e.g. when the remote sensor becomes unavailable) call:
+#   - pioneer_wyt.follow_me_off:
+#       # beeper: false
 ```
 
 Thanks to squidpickles' work to reverse engineer the communication protocol:  

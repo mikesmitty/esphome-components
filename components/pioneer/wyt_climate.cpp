@@ -828,15 +828,13 @@ IrGeneralCommand WytClimate::get_general_command_from_state() {
   command.setpoint_half_digit = this->state_.setpoint_half_digit;
   return command;
 }
-#endif
 
-void WytClimate::do_remote_temp(float temp_c, bool beeper) {
-#ifdef USE_REMOTE_TRANSMITTER
+void WytClimate::transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool beeper) {
   IrFanCommand fan_command = this->get_fan_command_from_state();
   IrGeneralCommand general_command = this->get_general_command_from_state();
 
-  general_command.remote_temp = static_cast<uint8_t>(round(temp_c));
-  general_command.follow_me = true;
+  general_command.remote_temp = remote_temp;
+  general_command.follow_me = follow_me;
   general_command.beeper = this->enable_beeper_ || beeper;
 
   remote_base::PioneerWytData fan_data(
@@ -856,8 +854,24 @@ void WytClimate::do_remote_temp(float temp_c, bool beeper) {
   transmit = this->transmitter_->transmit();
   remote_base::PioneerWytProtocol().encode(transmit.get_data(), general_data);
   transmit.perform();
+}
+#endif
 
-  ESP_LOGD(TAG, "Remote temp action called with: %0.1f °C, rounded to: %u °C", temp_c, general_command.remote_temp);
+void WytClimate::do_remote_temp(float temp_c, bool beeper) {
+#ifdef USE_REMOTE_TRANSMITTER
+  uint8_t remote_temp = static_cast<uint8_t>(round(temp_c));
+  ESP_LOGD(TAG, "Remote temp action called with: %0.1f °C, rounded to: %u °C", temp_c, remote_temp);
+  this->transmit_follow_me_(remote_temp, true, beeper);
+#else
+  ESP_LOGW(TAG, "Action needs remote_transmitter component");
+#endif
+}
+
+void WytClimate::do_follow_me_off(bool beeper) {
+#ifdef USE_REMOTE_TRANSMITTER
+  // The factory remote leaves follow me mode with the follow_me flag cleared and a remote temp of 0
+  ESP_LOGD(TAG, "Follow me off action called");
+  this->transmit_follow_me_(0, false, beeper);
 #else
   ESP_LOGW(TAG, "Action needs remote_transmitter component");
 #endif

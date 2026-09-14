@@ -327,6 +327,7 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   /* ############### */
 
   void do_remote_temp(float temp_c, bool beeper = false);
+  void do_follow_me_off(bool beeper = false);
   void do_display_toggle() {
     this->set_display(!this->enable_display_);
     this->refresh();
@@ -374,6 +375,9 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
 
 #ifdef USE_REMOTE_TRANSMITTER
   RemoteTransmitterBase *transmitter_{nullptr};
+
+  // Transmit the fan and general IR messages the factory remote sends for follow me mode
+  void transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool beeper);
 #endif
 
   // Update the property if it has changed from previous and set the flag to true
