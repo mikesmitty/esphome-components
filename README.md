@@ -1,5 +1,10 @@
 # esphome-components
 
+## Components
+
+- [pioneer](components/pioneer/README.md): Pioneer WYT (Diamante) minisplit heat pumps over UART, with optional IR
+  Follow Me (I Feel) room temperature support
+
 ## Removed: `remote_base`
 
 This repo used to ship a copy of ESPHome's `remote_base` with the Pioneer WYT (`pioneer_wyt`) IR protocol added.
