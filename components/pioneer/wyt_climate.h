@@ -293,6 +293,7 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   void setup() override;
   void dump_config() override;
   void update() override;
+  void loop() override;
 
   void set_defrost_binary_sensor(binary_sensor::BinarySensor *sensor) { this->defrost_binary_sensor_ = sensor; }
   void set_indoor_fan_speed_sensor(sensor::Sensor *sensor) { this->indoor_fan_speed_sensor_ = sensor; }
@@ -363,6 +364,13 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   uint8_t command_delay_{2};
   uint8_t mismatch_polls_{0};
 
+  // The unit takes longer than the UART read timeout to answer a status query, so update() sends the query and
+  // loop() reads the reply once it has arrived
+  bool awaiting_reply_{false};
+  uint32_t query_sent_ms_{0};
+  // Set once the first reply has been read and the climate state initialized from it
+  bool have_state_{false};
+
   // The current state of the extra sensors
   bool defrosting_{false};
   uint8_t indoor_fan_speed_{0};
@@ -408,8 +416,12 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   void switch_to_setpoint_temperature_();
   void set_temperature_(SetCommand &command, const float temp_c);
 
-  // Get the current state of the climate device
-  bool query_state_(bool read_only = false);
+  // Discard anything left in the RX buffer and ask the unit for its state. loop() reads the reply.
+  void send_query_();
+  // Read the reply to the last query and update the climate state from it
+  bool read_state_();
+  // Set every climate property from the unit's state, used for the first reply after boot
+  void init_from_state_();
 
   // Check whether the settings we report agree with what the unit reports
   bool local_state_matches_device_();

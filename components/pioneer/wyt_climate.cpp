@@ -20,12 +20,11 @@ static const char *const TAG = "pioneer.climate";
 
 void WytClimate::setup() {
   this->set_supported_custom_fan_modes({"Medium-Low", "Medium-High", "Turbo"});
+  // The first reply initializes the climate state, see read_state_()
+  this->send_query_();
+}
 
-  if (!this->query_state_()) {
-    ESP_LOGE(TAG, "Status query timed out");
-    return;
-  }
-
+void WytClimate::init_from_state_() {
   // Set the current mode
   this->mode = this->get_mode();
   this->action = this->get_action();
@@ -47,35 +46,44 @@ void WytClimate::setup() {
   this->publish_state();
 }
 
-bool WytClimate::query_state_(bool read_only) {
-  if (this->is_busy()) {
-    ESP_LOGD(TAG, "Waiting on busy state to clear before querying");
-    return true;
-  }
-  this->busy_++;
+void WytClimate::send_query_() {
+  // Throw away anything still in the RX buffer so the next frame read is the reply to this query. The unit answers
+  // every Set command with a status frame of its own, and it answers a query later than the UART read timeout. The
+  // old blocking read therefore never got the reply to its own query: it got whichever frame had been queued
+  // earlier, and fell another frame behind with every command. The resync then compared those stale frames against
+  // the commanded state and reverted Home Assistant before the unit's real state was read.
+  size_t stale = 0;
+  uint8_t byte;
+  while (this->available() && this->read_byte(&byte))
+    stale++;
+  if (stale > 0)
+    ESP_LOGD(TAG, "Discarded %u stale bytes before querying", (unsigned) stale);
 
-  if (!read_only) {
-    ESP_LOGV(TAG, "Sending query command");
-    this->write_array(WYT_QUERY_COMMAND, WYT_QUERY_COMMAND_SIZE);
-    this->flush();
-  }
+  ESP_LOGV(TAG, "Sending query command");
+  this->write_array(WYT_QUERY_COMMAND, WYT_QUERY_COMMAND_SIZE);
+  this->flush();
+  this->awaiting_reply_ = true;
+  this->query_sent_ms_ = millis();
+}
 
+void WytClimate::loop() {
+  if (!this->awaiting_reply_ || this->available() < WYT_QUERY_RESPONSE_SIZE)
+    return;
+  this->awaiting_reply_ = false;
+  ESP_LOGV(TAG, "Status reply arrived after %u ms", (unsigned) (millis() - this->query_sent_ms_));
+  this->read_state_();
+}
+
+bool WytClimate::read_state_() {
   static uint8_t buf_state_[WYT_QUERY_RESPONSE_SIZE];
-  bool result = this->read_array(buf_state_, WYT_QUERY_RESPONSE_SIZE);
-  this->busy_--;
-  if (!result)
+  if (!this->read_array(buf_state_, WYT_QUERY_RESPONSE_SIZE))
     return false;
 
   if (buf_state_[0] != 0xBB) {
     ESP_LOGW(TAG, "Invalid response header: 0x%x", buf_state_[0]);
-    if (!this->is_busy()) {
-      this->busy_++;
-      // Clear the buffer
-      uint8_t byte;
-      while (this->available()) {
-        this->read_byte(&byte);
-      }
-      this->busy_--;
+    // Clear the buffer
+    uint8_t byte;
+    while (this->available() && this->read_byte(&byte)) {
     }
     return false;
   }
@@ -103,6 +111,12 @@ bool WytClimate::query_state_(bool read_only) {
   StateResponse new_state = response_from_bytes(this->raw_state_);
   StateResponse old_state = this->state_;
   this->state_ = new_state;
+
+  if (!this->have_state_) {
+    this->have_state_ = true;
+    this->init_from_state_();
+    return true;
+  }
 
   bool changed{false};
 
@@ -186,11 +200,13 @@ void WytClimate::update() {
     return;
   }
 
-  if (!this->query_state_())
-    ESP_LOGE(TAG, "Status query timed out");
+  if (this->awaiting_reply_)
+    ESP_LOGW(TAG, "No reply to the last status query after %u ms", (unsigned) (millis() - this->query_sent_ms_));
+  this->send_query_();
 
-  // Publish updates for the ancillary sensors
-  this->update_sensors_();
+  // Publish updates for the ancillary sensors once there is a state to publish
+  if (this->have_state_)
+    this->update_sensors_();
 }
 
 template<typename T> void WytClimate::update_property_(T &property, const T &value, bool &flag) {
@@ -244,6 +260,11 @@ void WytClimate::update_sensors_() {
 }
 
 void WytClimate::refresh() {
+  // The command is built on top of the unit's last reported state, which is all zeros until the first reply
+  if (!this->have_state_) {
+    ESP_LOGW(TAG, "Ignoring settings change, no state read from the unit yet");
+    return;
+  }
   this->command = this->command_from_response(this->state_);
 
   this->switch_to_mode_(this->mode);
