@@ -44,10 +44,9 @@ enum class IrFanSpeed : uint8_t {
   High = 0x06,
 };
 
-enum class IrSwing : uint8_t {
-  Off = 0x00,
-  On = 0x04,
-};
+// Byte 7 of a FAN message. Combine with | for both.
+static const uint8_t WYT_IR_FAN_SWING_VERTICAL = 0x08;
+static const uint8_t WYT_IR_FAN_SWING_HORIZONTAL = 0x90;
 
 enum class IrUpDownFlow : uint8_t {
   // FIXME: Verify these numbers
@@ -105,12 +104,9 @@ typedef union {
     uint8_t unknown3 : 5;
     IrFanSpeed fan_speed : 3;
     // 07
-    // Horizontal swing 0x90 10010000
-    // Vertical swing 0x08 00001000
-    // The bit widths are assumed based on the spacing, but not confirmed
-    uint8_t unknown4 : 2;
-    IrSwing vertical_swing : 3;
-    IrSwing horizontal_swing : 3;
+    // Swing flags from the factory remote captures (ir-signals/pioneer-*-swing-*.sr.txt): vertical 0x08,
+    // horizontal 0x90, both 0x98, off 0x00. See WYT_IR_FAN_SWING_*.
+    uint8_t swing;
     // 08 - Always 0xC0 in every captured FAN message, independent of the other settings
     uint8_t unknown5;
     // 09

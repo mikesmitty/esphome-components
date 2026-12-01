@@ -795,8 +795,8 @@ IrFanCommand WytClimate::get_fan_command_from_state() {
   }
   command.unknown2 = 1;
   command.mute = this->state_.mute;  // AKA silent mode
-  command.horizontal_swing = this->state_.horizontal_flow ? IrSwing::On : IrSwing::Off;
-  command.vertical_swing = this->state_.vertical_flow ? IrSwing::On : IrSwing::Off;
+  command.swing = (this->state_.horizontal_flow ? WYT_IR_FAN_SWING_HORIZONTAL : 0) |
+                  (this->state_.vertical_flow ? WYT_IR_FAN_SWING_VERTICAL : 0);
   // Byte 8 is 0xC0 in every FAN message captured from the factory remote, regardless of the other settings in the
   // message. The unit silently ignores the whole transmission without it.
   command.unknown5 = 0xC0;
@@ -846,8 +846,10 @@ IrGeneralCommand WytClimate::get_general_command_from_state() {
 
   if (this->state_.up_down_flow == UpDownFlow::UpDownFlow)
     command.up_down_flow = IrUpDownFlow::UpDownFlow;
-  if (this->state_.left_right_flow == LeftRightFlow::LeftRightFlow)
-    command.left_right_flow = IrLeftRightFlow::LeftRightFlow;
+  // The factory remote sends Off (0x10) rather than 0x00 when horizontal swing is off
+  command.left_right_flow = this->state_.left_right_flow == LeftRightFlow::LeftRightFlow
+                                ? IrLeftRightFlow::LeftRightFlow
+                                : IrLeftRightFlow::Off;
 
   command.setpoint_whole_number = 31 - static_cast<uint8_t>(this->target_temperature);
   command.setpoint_half_digit = this->state_.setpoint_half_digit;
@@ -866,6 +868,9 @@ void WytClimate::transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool b
       std::vector<uint8_t>(fan_command.bytes, fan_command.bytes + WYT_REMOTE_COMMAND_SIZE));
   remote_base::PioneerWytData general_data(
       std::vector<uint8_t>(general_command.bytes, general_command.bytes + WYT_REMOTE_COMMAND_SIZE));
+  // encode() sends the bytes as given, so fill in the checksum first or the unit drops the frame
+  fan_data.finalize();
+  general_data.finalize();
 
   // Transmit the fan command first (always required)
   auto transmit = this->transmitter_->transmit();
