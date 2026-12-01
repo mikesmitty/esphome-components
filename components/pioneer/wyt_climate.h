@@ -11,6 +11,7 @@
 #ifdef USE_REMOTE_TRANSMITTER
 #include "wyt_remote.h"
 #include "esphome/components/remote_base/remote_base.h"
+#include "esphome/components/remote_base/pioneer_wyt_protocol.h"
 #endif
 
 namespace esphome {
@@ -25,6 +26,8 @@ static const uint8_t WYT_QUERY_RESPONSE_SIZE = 61;
 static const uint8_t WYT_STATE_COMMAND_SIZE = 35;
 // Consecutive polls where the unit disagrees with the commanded settings before local state is resynced from the unit
 static const uint8_t WYT_RESYNC_MISMATCH_POLLS = 2;
+// Silence between IR frames, as the factory remote leaves; the unit rejects frames that run together
+static const uint32_t WYT_IR_FRAME_GAP_MS = 70;
 
 enum class Source : uint8_t {
   Controller = 0x00,
@@ -383,9 +386,15 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
 
 #ifdef USE_REMOTE_TRANSMITTER
   RemoteTransmitterBase *transmitter_{nullptr};
+  // millis() once the gap after the last IR frame has passed and the next one may start
+  uint32_t ir_ready_ms_{0};
 
   // Transmit the fan and general IR messages the factory remote sends for follow me mode
   void transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool beeper);
+  // Send one IR frame and note when the next one may follow
+  void transmit_ir_frame_(const remote_base::PioneerWytData &data);
+  // How long until the gap after the last IR frame has passed
+  uint32_t ir_wait_ms_() const;
 #endif
 
   // Update the property if it has changed from previous and set the flag to true

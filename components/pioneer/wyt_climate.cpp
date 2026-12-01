@@ -872,18 +872,33 @@ void WytClimate::transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool b
   fan_data.finalize();
   general_data.finalize();
 
-  // Transmit the fan command first (always required)
+  // The fan frame always goes first, then the general frame after a gap. The timeouts are named, so a newer call
+  // replaces a sequence that hasn't finished going out instead of interleaving with it
+  this->cancel_timeout("ir_general");
+  this->set_timeout("ir_fan", this->ir_wait_ms_(), [this, fan_data, general_data]() {
+    this->transmit_ir_frame_(fan_data);
+    this->set_timeout("ir_general", this->ir_wait_ms_(),
+                      [this, general_data]() { this->transmit_ir_frame_(general_data); });
+  });
+}
+
+void WytClimate::transmit_ir_frame_(const remote_base::PioneerWytData &data) {
   auto transmit = this->transmitter_->transmit();
-  remote_base::PioneerWytProtocol().encode(transmit.get_data(), fan_data);
-  transmit.perform();
+  remote_base::PioneerWytProtocol().encode(transmit.get_data(), data);
+  uint32_t frame_us = 0;
+  for (int32_t duration : transmit.get_data()->get_data())
+    frame_us += std::abs(duration);
 
-  // Pause for 70ms between first and second command
-  delay_microseconds_safe(70000);
-
-  // Transmit the general command
-  transmit = this->transmitter_->transmit();
-  remote_base::PioneerWytProtocol().encode(transmit.get_data(), general_data);
+  // perform() returns once the frame is out in blocking mode but right away in non-blocking mode (the ESP32
+  // default), so time the gap from the start of the frame rather than from when perform() returns
+  uint32_t start = millis();
   transmit.perform();
+  this->ir_ready_ms_ = start + (frame_us + 999) / 1000 + WYT_IR_FRAME_GAP_MS;
+}
+
+uint32_t WytClimate::ir_wait_ms_() const {
+  int32_t wait = static_cast<int32_t>(this->ir_ready_ms_ - millis());
+  return wait > 0 ? static_cast<uint32_t>(wait) : 0;
 }
 #endif
 
