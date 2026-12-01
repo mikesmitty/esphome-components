@@ -8,6 +8,8 @@
 
 #include <cfloat>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <stdint.h>
 
 namespace esphome {
@@ -88,7 +90,8 @@ bool WytClimate::query_state_(bool read_only) {
     this->raw_state_[i] = buf_state_[i];
   }
   if (state_changed) {
-    ESP_LOGI(TAG, "Response: %s", format_hex_pretty(buf_state_, WYT_QUERY_RESPONSE_SIZE).c_str());  // FIXME: Cleanup
+    char hex_buf[format_hex_pretty_size(WYT_QUERY_RESPONSE_SIZE)];
+    ESP_LOGI(TAG, "Response: %s", format_hex_pretty_to(hex_buf, buf_state_, WYT_QUERY_RESPONSE_SIZE, '.'));
   }
 
   uint8_t checksum = this->raw_state_[WYT_QUERY_RESPONSE_SIZE - 1];
@@ -345,7 +348,7 @@ climate::ClimateTraits WytClimate::traits() {
 
 void WytClimate::switch_to_fan_mode_(climate::ClimateFanMode fan_mode) {
   if (fan_mode == this->get_pioneer_fan_mode()) {
-    ESP_LOGI(TAG, "Already in target fan mode %s", climate::climate_fan_mode_to_string(fan_mode));
+    ESP_LOGI(TAG, "Already in target fan mode %s", LOG_STR_ARG(climate::climate_fan_mode_to_string(fan_mode)));
     return;
   }
 
@@ -418,7 +421,7 @@ void WytClimate::switch_to_custom_fan_mode_(std::string custom_fan_mode) {
 
 void WytClimate::switch_to_mode_(climate::ClimateMode mode) {
   if (mode == this->get_mode()) {
-    ESP_LOGI(TAG, "Already in target mode %s", climate::climate_mode_to_string(mode));
+    ESP_LOGI(TAG, "Already in target mode %s", LOG_STR_ARG(climate::climate_mode_to_string(mode)));
     return;
   }
 
@@ -453,7 +456,7 @@ void WytClimate::switch_to_mode_(climate::ClimateMode mode) {
 
 void WytClimate::switch_to_swing_mode_(climate::ClimateSwingMode swing_mode) {
   if (swing_mode == this->get_swing_mode()) {
-    ESP_LOGI(TAG, "Already in target swing mode %s", climate::climate_swing_mode_to_string(swing_mode));
+    ESP_LOGI(TAG, "Already in target swing mode %s", LOG_STR_ARG(climate::climate_swing_mode_to_string(swing_mode)));
     return;
   }
 
@@ -594,7 +597,8 @@ SetCommand WytClimate::command_from_response(const StateResponse &response) {
 void WytClimate::send_command(SetCommand &command) {
   command.left_right_flow = static_cast<LeftRightFlow>(static_cast<uint8_t>(command.left_right_flow) | 0x80);
   command.checksum = this->checksum(command);
-  ESP_LOGI(TAG, "Send: %s", format_hex_pretty(command.bytes, WYT_STATE_COMMAND_SIZE).c_str());
+  char hex_buf[format_hex_pretty_size(WYT_STATE_COMMAND_SIZE)];
+  ESP_LOGI(TAG, "Send: %s", format_hex_pretty_to(hex_buf, command.bytes, WYT_STATE_COMMAND_SIZE, '.'));
   this->write_array(command.bytes, WYT_STATE_COMMAND_SIZE);
   this->flush();
   /*
@@ -636,7 +640,7 @@ climate::ClimateAction WytClimate::get_action() {
     case climate::CLIMATE_MODE_FAN_ONLY:
       return climate::CLIMATE_ACTION_FAN;
     default:
-      ESP_LOGE(TAG, "Unknown mode: %s", climate::climate_mode_to_string(this->get_mode()));
+      ESP_LOGE(TAG, "Unknown mode: %s", LOG_STR_ARG(climate::climate_mode_to_string(this->get_mode())));
       return climate::CLIMATE_ACTION_OFF;
   }
 }

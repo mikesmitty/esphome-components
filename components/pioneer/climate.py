@@ -1,6 +1,13 @@
 from esphome import automation
 import esphome.codegen as cg
-from esphome.components import binary_sensor, climate, remote_transmitter, sensor, uart
+from esphome.components import (
+    binary_sensor,
+    climate,
+    remote_base,
+    remote_transmitter,
+    sensor,
+    uart,
+)
 from esphome.components.remote_base import CONF_TRANSMITTER_ID
 import esphome.config_validation as cv
 from esphome.const import (
@@ -188,6 +195,10 @@ async def to_code(config):
     cg.add(var.set_display(config[CONF_DISPLAY]))
     if CONF_TRANSMITTER_ID in config:
         cg.add_define("USE_REMOTE_TRANSMITTER")
+        # ESPHome 2026.11+ only compiles the remote_base protocols a config asks for, and this component encodes
+        # pioneer_wyt frames from C++ rather than through a YAML transmit action
+        if hasattr(remote_base, "request_protocol"):
+            remote_base.request_protocol("pioneer_wyt")
         transmitter_ = await cg.get_variable(config[CONF_TRANSMITTER_ID])
         cg.add(var.set_transmitter(transmitter_))
     if CONF_DEFROST_STATUS in config:

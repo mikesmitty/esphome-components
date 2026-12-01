@@ -1,7 +1,9 @@
-#ifdef USE_REMOTE_TRANSMITTER
 #pragma once
+#ifdef USE_REMOTE_TRANSMITTER
 
-#include "wyt_climate.h"
+// Self-contained on purpose: wyt_climate.h includes this file, and including it back made the IR types undefined
+// whenever this file was the first one included (ESPHome 2026.11+ defines USE_REMOTE_TRANSMITTER up front).
+#include <cstdint>
 #include "esphome/components/remote_base/pioneer_wyt_protocol.h"
 
 namespace esphome {
