@@ -855,7 +855,11 @@ IrGeneralCommand WytClimate::get_general_command_from_state() {
   command.disable_display = !this->enable_display_;
   command.eco = this->state_.eco;
 
-  switch (this->mode) {
+  // Every setting comes from what the unit last reported, so a follow me frame never changes anything else. Taking
+  // the mode and setpoint from Home Assistant instead could send a setting the unit never applied, or a setpoint
+  // whose whole and half degrees came from different sides.
+  climate::ClimateMode mode = this->get_mode();
+  switch (mode) {
     case climate::CLIMATE_MODE_COOL:
       command.mode = IrMode::Cool;
       break;
@@ -879,7 +883,7 @@ IrGeneralCommand WytClimate::get_general_command_from_state() {
     command.aux_mode = IrAuxMode::Turbo;
   else if (this->state_.sleep != SleepMode::Off)
     command.aux_mode = IrAuxMode::Sleep;
-  else if (this->mode == climate::CLIMATE_MODE_DRY)
+  else if (mode == climate::CLIMATE_MODE_DRY)
     command.aux_mode = IrAuxMode::Dry;
 
   if (this->state_.up_down_flow == UpDownFlow::UpDownFlow)
@@ -889,7 +893,7 @@ IrGeneralCommand WytClimate::get_general_command_from_state() {
                                 ? IrLeftRightFlow::LeftRightFlow
                                 : IrLeftRightFlow::Off;
 
-  command.setpoint_whole_number = 31 - static_cast<uint8_t>(this->target_temperature);
+  command.setpoint_whole_number = 31 - static_cast<uint8_t>(this->get_setpoint());
   command.setpoint_half_digit = this->state_.setpoint_half_digit;
   return command;
 }
