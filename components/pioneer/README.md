@@ -38,6 +38,11 @@ climate:
       name: Outdoor Temperature
     power_usage:
       name: Power Usage
+    indoor_temperature: # The unit's own reading
+      name: Indoor Temperature
+    # With Follow Me (below): while it's active, report the room sensor as the current temperature
+    # instead of the unit's own reading, since that's what the unit regulates on then. Must be in °C.
+    follow_me_sensor: my_remote_temp_sensor
 
 uart:
   tx_pin: # Hardware-dependent
@@ -58,12 +63,15 @@ remote_transmitter:
 sensor:
   - platform: ...
     id: my_remote_temp_sensor
+    # Follow Me works in °C, so convert a Fahrenheit sensor here
+    # filters:
+    #   - lambda: return fahrenheit_to_celsius(x);
 
 # The unit eventually drops back to its own sensor when Follow Me updates stop arriving (the factory
 # remote re-sends them on its own), so keep re-sending the reading even when it hasn't changed.
 # A setpoint change sent over UART has also taken the unit out of Follow Me in testing, so after any
 # settings change the component sends the last reading again once the unit reports the change, if
-# that reading is under 10 minutes old.
+# that reading is under 10 minutes old. follow_me_sensor counts Follow Me as active for as long.
 interval:
   - interval: 5min
     then:
@@ -72,8 +80,8 @@ interval:
             lambda: "return id(my_remote_temp_sensor).has_state();"
           then:
             - pioneer_wyt.remote_temp:
-                # Requires conversion from fahrenheit to celsius (if needed) at the moment
-                temperature: !lambda "return fahrenheit_to_celsius(id(my_remote_temp_sensor).state);"
+                # In °C
+                temperature: !lambda "return id(my_remote_temp_sensor).state;"
                 # beeper: false
 
 # To hand control back to the unit's own sensor right away (e.g. when the remote sensor becomes

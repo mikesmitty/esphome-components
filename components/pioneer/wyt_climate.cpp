@@ -40,7 +40,7 @@ void WytClimate::init_from_state_() {
 
   this->swing_mode = this->get_swing_mode();
   this->target_temperature = this->get_setpoint();
-  this->current_temperature = this->get_temperature();
+  this->current_temperature = this->get_current_temperature_();
   this->mismatch_polls_ = 0;
 
   this->publish_state();
@@ -212,7 +212,7 @@ bool WytClimate::read_state_() {
 
   // Always update Read-Only properties (Sensors)
   this->update_property_(this->action, this->get_action(), changed);
-  this->update_property_(this->current_temperature, this->get_temperature(), changed);
+  this->update_property_(this->current_temperature, this->get_current_temperature_(), changed);
 
   if (changed)
     this->publish_state();
@@ -283,6 +283,27 @@ void WytClimate::update_sensors_() {
     this->power_usage_ = this->get_power_usage();
     this->power_sensor_->publish_state(this->get_power_usage());
   }
+  if (this->indoor_sensor_ != nullptr && this->indoor_temperature_ != this->get_temperature()) {
+    this->indoor_temperature_ = this->get_temperature();
+    this->indoor_sensor_->publish_state(this->indoor_temperature_);
+  }
+}
+
+bool WytClimate::follow_me_active_() const {
+#ifdef USE_REMOTE_TRANSMITTER
+  return this->follow_me_enabled_ && millis() - this->follow_me_requested_ms_ < WYT_FOLLOW_ME_MAX_AGE_MS;
+#else
+  return false;
+#endif
+}
+
+float WytClimate::get_current_temperature_() {
+  // While follow me is active the unit regulates on the reading it was sent, not on its own sensor, so report the
+  // room sensor that reading comes from
+  if (this->follow_me_sensor_ != nullptr && this->follow_me_active_() && this->follow_me_sensor_->has_state() &&
+      !std::isnan(this->follow_me_sensor_->state))
+    return this->follow_me_sensor_->state;
+  return this->get_temperature();
 }
 
 void WytClimate::refresh() {
@@ -672,8 +693,7 @@ void WytClimate::write_command_() {
   // reading is recent. Either goes out once the unit reports the new settings.
   bool ir_queued = this->cancel_timeout("ir_fan");
   ir_queued |= this->cancel_timeout("ir_general");
-  bool reassert = this->follow_me_enabled_ && this->mode != climate::CLIMATE_MODE_OFF &&
-                  millis() - this->follow_me_requested_ms_ < WYT_FOLLOW_ME_REASSERT_MAX_AGE_MS;
+  bool reassert = this->follow_me_active_() && this->mode != climate::CLIMATE_MODE_OFF;
   if (ir_queued || reassert) {
     ESP_LOGD(TAG, "Sending IR follow me again once the unit reports this command's settings");
     this->follow_me_pending_ = true;

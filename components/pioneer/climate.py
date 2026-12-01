@@ -33,7 +33,9 @@ DEPENDENCIES = ["climate", "uart"]
 AUTO_LOAD = ["binary_sensor", "sensor"]
 
 CONF_DEFROST_STATUS = "defrost_status"
+CONF_FOLLOW_ME_SENSOR = "follow_me_sensor"
 CONF_INDOOR_FAN_SPEED = "indoor_fan_speed"
+CONF_INDOOR_TEMPERATURE = "indoor_temperature"
 CONF_OUTDOOR_FAN_SPEED = "outdoor_fan_speed"
 CONF_POWER_USAGE = "power_usage"
 ICON_HVAC = "mdi:hvac"
@@ -49,6 +51,15 @@ def _validate_ir_esphome_version(config):
     # The pioneer_wyt IR protocol is built into ESPHome since 2026.11.0 and this repo no longer ships its own copy
     if CONF_TRANSMITTER_ID in config:
         cv.require_esphome_version(2026, 11, 0)(config)
+    return config
+
+
+def _validate_follow_me_sensor(config):
+    # Follow me is sent over IR, so without a transmitter it never becomes active and the sensor would never be used
+    if CONF_FOLLOW_ME_SENSOR in config and CONF_TRANSMITTER_ID not in config:
+        raise cv.Invalid(
+            f"{CONF_FOLLOW_ME_SENSOR} needs a remote_transmitter to send follow me"
+        )
     return config
 
 
@@ -91,12 +102,24 @@ CONFIG_SCHEMA = cv.All(
                 device_class=DEVICE_CLASS_POWER,
                 state_class=STATE_CLASS_MEASUREMENT,
             ),
+            # The unit's own temperature reading, which the climate entity stops showing while follow me is active
+            # if follow_me_sensor is set
+            cv.Optional(CONF_INDOOR_TEMPERATURE): sensor.sensor_schema(
+                unit_of_measurement=UNIT_CELSIUS,
+                icon=ICON_THERMOMETER,
+                accuracy_decimals=1,
+                device_class=DEVICE_CLASS_TEMPERATURE,
+                state_class=STATE_CLASS_MEASUREMENT,
+            ),
+            # Reported as the current temperature while follow me is active. Must be in °C, like remote_temp.
+            cv.Optional(CONF_FOLLOW_ME_SENSOR): cv.use_id(sensor.Sensor),
         }
     )
     .extend(uart.UART_DEVICE_SCHEMA)
     .extend(cv.COMPONENT_SCHEMA)
     .extend(cv.polling_component_schema("2s")),
     _validate_ir_esphome_version,
+    _validate_follow_me_sensor,
 )
 
 RemoteTempAction = pioneer_wyt_ns.class_("RemoteTempAction", automation.Action)
@@ -224,3 +247,9 @@ async def to_code(config):
     if CONF_POWER_USAGE in config:
         sens = await sensor.new_sensor(config[CONF_POWER_USAGE])
         cg.add(var.set_power_sensor(sens))
+    if CONF_INDOOR_TEMPERATURE in config:
+        sens = await sensor.new_sensor(config[CONF_INDOOR_TEMPERATURE])
+        cg.add(var.set_indoor_temperature_sensor(sens))
+    if CONF_FOLLOW_ME_SENSOR in config:
+        sens = await cg.get_variable(config[CONF_FOLLOW_ME_SENSOR])
+        cg.add(var.set_follow_me_sensor(sens))
