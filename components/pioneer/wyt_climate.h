@@ -11,6 +11,7 @@
 #ifdef USE_REMOTE_TRANSMITTER
 #include "wyt_remote.h"
 #include "esphome/components/remote_base/remote_base.h"
+#include "esphome/components/remote_base/pioneer_wyt_protocol.h"
 #endif
 
 namespace esphome {
@@ -23,6 +24,10 @@ static const uint8_t WYT_HEADER_SIZE = 5;
 static const uint8_t WYT_QUERY_COMMAND_SIZE = 8;
 static const uint8_t WYT_QUERY_RESPONSE_SIZE = 61;
 static const uint8_t WYT_STATE_COMMAND_SIZE = 35;
+// Consecutive polls where the unit disagrees with the commanded settings before local state is resynced from the unit
+static const uint8_t WYT_RESYNC_MISMATCH_POLLS = 2;
+// Silence between IR frames, as the factory remote leaves; the unit rejects frames that run together
+static const uint32_t WYT_IR_FRAME_GAP_MS = 70;
 
 enum class Source : uint8_t {
   Controller = 0x00,
@@ -291,6 +296,7 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   void setup() override;
   void dump_config() override;
   void update() override;
+  void loop() override;
 
   void set_defrost_binary_sensor(binary_sensor::BinarySensor *sensor) { this->defrost_binary_sensor_ = sensor; }
   void set_indoor_fan_speed_sensor(sensor::Sensor *sensor) { this->indoor_fan_speed_sensor_ = sensor; }
@@ -325,6 +331,7 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   /* ############### */
 
   void do_remote_temp(float temp_c, bool beeper = false);
+  void do_follow_me_off(bool beeper = false);
   void do_display_toggle() {
     this->set_display(!this->enable_display_);
     this->refresh();
@@ -358,6 +365,14 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
 
   uint8_t busy_{0};
   uint8_t command_delay_{2};
+  uint8_t mismatch_polls_{0};
+
+  // The unit takes longer than the UART read timeout to answer a status query, so update() sends the query and
+  // loop() reads the reply once it has arrived
+  bool awaiting_reply_{false};
+  uint32_t query_sent_ms_{0};
+  // Set once the first reply has been read and the climate state initialized from it
+  bool have_state_{false};
 
   // The current state of the extra sensors
   bool defrosting_{false};
@@ -371,6 +386,15 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
 
 #ifdef USE_REMOTE_TRANSMITTER
   RemoteTransmitterBase *transmitter_{nullptr};
+  // millis() once the gap after the last IR frame has passed and the next one may start
+  uint32_t ir_ready_ms_{0};
+
+  // Transmit the fan and general IR messages the factory remote sends for follow me mode
+  void transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool beeper);
+  // Send one IR frame and note when the next one may follow
+  void transmit_ir_frame_(const remote_base::PioneerWytData &data);
+  // How long until the gap after the last IR frame has passed
+  uint32_t ir_wait_ms_() const;
 #endif
 
   // Update the property if it has changed from previous and set the flag to true
@@ -384,9 +408,6 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
 
   // Return the traits of this climate device.
   climate::ClimateTraits traits() override;
-
-  // Switch the climate device to the given climate action.
-  void switch_to_action_(climate::ClimateAction action);
 
   // Switch the climate device to the given custom fan mode.
   void switch_to_custom_fan_mode_(std::string custom_fan_mode);
@@ -404,8 +425,15 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   void switch_to_setpoint_temperature_();
   void set_temperature_(SetCommand &command, const float temp_c);
 
-  // Get the current state of the climate device
-  bool query_state_(bool read_only = false);
+  // Discard anything left in the RX buffer and ask the unit for its state. loop() reads the reply.
+  void send_query_();
+  // Read the reply to the last query and update the climate state from it
+  bool read_state_();
+  // Set every climate property from the unit's state, used for the first reply after boot
+  void init_from_state_();
+
+  // Check whether the settings we report agree with what the unit reports
+  bool local_state_matches_device_();
 
   StateResponse response_from_bytes(const uint8_t buffer[WYT_QUERY_RESPONSE_SIZE]);
   uint8_t response_checksum(const uint8_t buffer[WYT_QUERY_RESPONSE_SIZE]);

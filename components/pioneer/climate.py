@@ -1,6 +1,13 @@
 from esphome import automation
 import esphome.codegen as cg
-from esphome.components import binary_sensor, climate, remote_transmitter, sensor, uart
+from esphome.components import (
+    binary_sensor,
+    climate,
+    remote_base,
+    remote_transmitter,
+    sensor,
+    uart,
+)
 from esphome.components.remote_base import CONF_TRANSMITTER_ID
 import esphome.config_validation as cv
 from esphome.const import (
@@ -36,6 +43,13 @@ pioneer_wyt_ns = cg.esphome_ns.namespace("pioneer").namespace("wyt")
 WytClimate = pioneer_wyt_ns.class_(
     "WytClimate", climate.Climate, cg.PollingComponent, uart.UARTDevice
 )
+
+
+def _validate_ir_esphome_version(config):
+    # The pioneer_wyt IR protocol is built into ESPHome since 2026.11.0 and this repo no longer ships its own copy
+    if CONF_TRANSMITTER_ID in config:
+        cv.require_esphome_version(2026, 11, 0)(config)
+    return config
 
 
 CONFIG_SCHEMA = cv.All(
@@ -81,10 +95,12 @@ CONFIG_SCHEMA = cv.All(
     )
     .extend(uart.UART_DEVICE_SCHEMA)
     .extend(cv.COMPONENT_SCHEMA)
-    .extend(cv.polling_component_schema("2s"))
+    .extend(cv.polling_component_schema("2s")),
+    _validate_ir_esphome_version,
 )
 
 RemoteTempAction = pioneer_wyt_ns.class_("RemoteTempAction", automation.Action)
+FollowMeOffAction = pioneer_wyt_ns.class_("FollowMeOffAction", automation.Action)
 DisplayToggleAction = pioneer_wyt_ns.class_("DisplayToggleAction", automation.Action)
 BeeperOnAction = pioneer_wyt_ns.class_("BeeperOnAction", automation.Action)
 BeeperOffAction = pioneer_wyt_ns.class_("BeeperOffAction", automation.Action)
@@ -100,6 +116,11 @@ PIONEER_WYT_REMOTE_TEMP_MAX = 37  # FIXME
 PIONEER_WYT_REMOTE_TEMP_SCHEMA = cv.Schema(
     {
         cv.Required(CONF_TEMPERATURE): cv.templatable(cv.temperature),
+        cv.Optional(CONF_BEEPER, default=False): cv.templatable(cv.boolean),
+    }
+)
+PIONEER_WYT_FOLLOW_ME_OFF_SCHEMA = cv.Schema(
+    {
         cv.Optional(CONF_BEEPER, default=False): cv.templatable(cv.boolean),
     }
 )
@@ -141,6 +162,12 @@ async def remote_temp_to_code(var, config, args):
     cg.add(var.set_temperature(template_))
 
 
+@register_action("follow_me_off", FollowMeOffAction, PIONEER_WYT_FOLLOW_ME_OFF_SCHEMA)
+async def follow_me_off_to_code(var, config, args):
+    template_ = await cg.templatable(config[CONF_BEEPER], args, cg.bool_)
+    cg.add(var.set_beeper(template_))
+
+
 @register_action(
     "display_toggle",
     DisplayToggleAction,
@@ -176,6 +203,10 @@ async def to_code(config):
     cg.add(var.set_display(config[CONF_DISPLAY]))
     if CONF_TRANSMITTER_ID in config:
         cg.add_define("USE_REMOTE_TRANSMITTER")
+        # ESPHome 2026.11+ only compiles the remote_base protocols a config asks for, and this component encodes
+        # pioneer_wyt frames from C++ rather than through a YAML transmit action
+        if hasattr(remote_base, "request_protocol"):
+            remote_base.request_protocol("pioneer_wyt")
         transmitter_ = await cg.get_variable(config[CONF_TRANSMITTER_ID])
         cg.add(var.set_transmitter(transmitter_))
     if CONF_DEFROST_STATUS in config:

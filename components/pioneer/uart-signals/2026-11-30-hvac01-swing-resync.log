@@ -1,0 +1,179 @@
+# hvac01 swing diagnosis capture, 2026-11-30 14:49-14:55 EST
+# Firmware: ESPHome 2026.8.2, built 2026-09-13 23:45 from esphome-components 4f8a6e8
+# (includes 59a8094 "resync local state when the unit ignores a command"). Uptime ~30 days.
+# Captured over the native API with aioesphomeapi subscribe_logs (esphome logs could not
+# validate hvac01.yaml: github://pr#17175 now needs a newer ESPHome than 2026.8.2).
+#
+# Test 1: climate.set_swing_mode vertical at 14:49:40
+#   Send byte 10 0x3B (vertical_flow=7), byte 11 0x04 (horizontal_flow=0), byte 32 0x08, byte 33 0x80
+#   14:49:45, :47  polls read OLD state; resync fires at :47 and reverts HA to "both"
+#   14:49:49       first NEW state, in a type-0x03 frame (byte 3), i.e. the reply to the Set command
+#                  byte 10 0xE0 -> 0xC0 (horizontal_flow cleared), byte 52 0x08 -> 0x00
+# Test 2: climate.set_swing_mode both at 14:52:11
+#   14:52:15, :17, :19  polls read OLD state; resync fires at :17 and reverts HA to "vertical"
+#   14:52:21            first NEW state, again in the type-0x03 Set reply
+#                       byte 10 0xC0 -> 0xE0, byte 52 0x00 -> 0x08
+#
+# Reading: send_command() never reads the unit's reply to a Set, so each command leaves one
+# 61-byte frame in the RX buffer and every later poll reads a frame from N polls ago. Stale
+# frames ahead of the Set reply went 2 -> 3 across the two tests (+1 per command). With
+# WYT_RESYNC_MISMATCH_POLLS=2 and command_delay_=2, the resync fires before the reply is read.
+#
+# Vertical swing: byte 10 bit 6 (vertical_flow) stayed set and byte 51 (up_down_flow) stayed 0x08
+# in every frame, so only horizontal was toggled by these tests. The unit reports vertical swing
+# ON throughout, but the user reports the louvers never swung vertically during any of it.
+#
+# Follow Me Sync IR bursts (14:49:36, 14:54:36) send FAN byte 7 = 0x90 while state is "both".
+# Factory remote captures: vertical 0x08, horizontal 0x90, both 0x98, off 0x00, so 0x90 is the
+# remote's horizontal-only code. Neither burst changed the reported swing state.
+#
+# Side note: byte 17 (indoor temp) dips 0x73 -> 0x70 for one poll every minute or two, always
+# together with byte 18 0x23 -> 0x2B (77/79 F flicker in HA).
+#
+# connected 14:49:24
+14:49:36 [I][hvac01:343]: Follow me sync: sending 71.9°F (22.2°C)
+14:49:36 [D][pioneer.climate:863]: Remote temp action called with: 22.2 °C, rounded to: 22 °C
+14:49:36 [D][remote.pioneer_wyt:039]: Transmit PioneerWyt: 23:CB:26:02:00:40:80:90:C0:00:00:00:00:00 cs: 00
+14:49:37 [D][remote.pioneer_wyt:039]: Transmit PioneerWyt: 23:CB:26:01:00:04:81:06:38:00:00:16:8C:00 cs: 00
+14:49:40 [I][pioneer.climate:421]: Already in target mode HEAT
+14:49:40 [I][pioneer.climate:348]: Already in target fan mode MEDIUM
+14:49:40 [D][pioneer.climate:494]: Already set to target temperature 25.5
+14:49:40 [I][pioneer.climate:597]: Send: BB.00.01.03.1D.00.00.44.01.56.3B.04.80.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.08.80.80 (35)
+14:49:41 [D][pioneer.climate:182]: Waiting on busy state to clear, 2 cycles left
+14:49:43 [D][pioneer.climate:182]: Waiting on busy state to clear, 1 cycles left
+14:49:47 [W][pioneer.climate:118]: Unit state disagrees with commanded state after 2 polls, resyncing
+14:49:49 [I][pioneer.climate:085]: State changed at 3: 0x4 -> 0x3
+14:49:49 [I][pioneer.climate:085]: State changed at 10: 0xe0 -> 0xc0
+14:49:49 [I][pioneer.climate:085]: State changed at 52: 0x8 -> 0x0
+14:49:49 [I][pioneer.climate:091]: Response: BB.01.00.03.37.04.00.34.A9.01.C0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.00.00.00.1A.00.00.00.00.7D (61)
+14:49:51 [I][pioneer.climate:085]: State changed at 3: 0x3 -> 0x4
+14:49:51 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.C0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.00.00.00.1A.00.00.00.00.7A (61)
+14:50:09 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+14:50:09 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.C0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.00.00.00.1A.00.00.00.00.71 (61)
+14:50:11 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+14:50:11 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.C0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.00.00.00.1A.00.00.00.00.7A (61)
+14:51:43 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+14:51:43 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.C0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.00.00.00.1A.00.00.00.00.71 (61)
+14:51:45 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+14:51:45 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.C0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.00.00.00.1A.00.00.00.00.7A (61)
+14:52:11 [I][pioneer.climate:421]: Already in target mode HEAT
+14:52:11 [I][pioneer.climate:348]: Already in target fan mode MEDIUM
+14:52:11 [D][pioneer.climate:494]: Already set to target temperature 25.5
+14:52:11 [I][pioneer.climate:597]: Send: BB.00.01.03.1D.00.00.44.01.56.3B.0C.80.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.08.88.80 (35)
+14:52:11 [D][pioneer.climate:182]: Waiting on busy state to clear, 2 cycles left
+14:52:13 [D][pioneer.climate:182]: Waiting on busy state to clear, 1 cycles left
+14:52:17 [W][pioneer.climate:118]: Unit state disagrees with commanded state after 2 polls, resyncing
+14:52:21 [I][pioneer.climate:085]: State changed at 3: 0x4 -> 0x3
+14:52:21 [I][pioneer.climate:085]: State changed at 10: 0xc0 -> 0xe0
+14:52:21 [I][pioneer.climate:085]: State changed at 52: 0x0 -> 0x8
+14:52:21 [I][pioneer.climate:091]: Response: BB.01.00.03.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.55 (61)
+14:52:23 [I][pioneer.climate:085]: State changed at 3: 0x3 -> 0x4
+14:52:23 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+14:53:09 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+14:53:09 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+14:53:11 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+14:53:11 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+14:53:23 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+14:53:23 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+14:53:25 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+14:53:25 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+14:54:25 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+14:54:25 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+14:54:27 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+14:54:27 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+14:54:36 [I][hvac01:343]: Follow me sync: sending 71.9°F (22.1°C)
+14:54:37 [D][pioneer.climate:863]: Remote temp action called with: 22.1 °C, rounded to: 22 °C
+14:54:37 [D][remote.pioneer_wyt:039]: Transmit PioneerWyt: 23:CB:26:02:00:40:80:90:C0:00:00:00:00:00 cs: 00
+14:54:37 [D][remote.pioneer_wyt:039]: Transmit PioneerWyt: 23:CB:26:01:00:04:81:06:38:00:00:16:8C:00 cs: 00
+
+# ---- After ESP reboot at 15:01:14 (RX backlog cleared) ----
+# 15:03:00 HA horizontal: 1 stale poll, no resync. Unit reports byte 10 0xE0->0xA0 (vertical_flow cleared), byte 51 0x08->0x00
+# 15:03:17 HA both: 2 stale polls, resync fired at :25, new state at :27. Backlog grew 1 -> 2 (+1 per command again)
+# User: louvers showed no physical change for either command.
+# connected 15:01:18
+15:01:23 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+15:01:23 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+15:01:25 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+15:01:25 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+15:01:43 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+15:01:43 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+15:01:45 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+15:01:45 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+15:01:47 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+15:01:47 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+15:01:49 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+15:01:49 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+15:01:51 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+15:01:51 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+15:01:53 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+15:01:53 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+15:02:03 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+15:02:03 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+15:02:07 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+15:02:07 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+15:02:08 [I][safe_mode:154]: Boot seems successful; resetting boot loop counter
+15:02:13 [I][hvac01:343]: Follow me sync: sending 71.8°F (22.1°C)
+15:02:13 [D][pioneer.climate:863]: Remote temp action called with: 22.1 °C, rounded to: 22 °C
+15:02:13 [D][remote.pioneer_wyt:039]: Transmit PioneerWyt: 23:CB:26:02:00:40:80:90:C0:00:00:00:00:00 cs: 00
+15:02:13 [D][remote.pioneer_wyt:039]: Transmit PioneerWyt: 23:CB:26:01:00:04:81:06:38:00:00:16:8C:00 cs: 00
+15:02:13 [W][component:421]: interval took a long time for an operation (120 ms), max is 50 ms
+15:02:17 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+15:02:17 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+15:02:21 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+15:02:21 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+15:02:31 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+15:02:31 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+15:02:33 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+15:02:33 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+15:02:41 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+15:02:41 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+15:02:43 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+15:02:43 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+15:02:45 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+15:02:45 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+15:02:47 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+15:02:47 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+15:02:49 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+15:02:49 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+15:02:51 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+15:02:51 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+15:02:59 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+15:02:59 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+15:03:00 [I][pioneer.climate:421]: Already in target mode HEAT
+15:03:00 [I][pioneer.climate:348]: Already in target fan mode MEDIUM
+15:03:00 [D][pioneer.climate:494]: Already set to target temperature 25.5
+15:03:00 [I][pioneer.climate:597]: Send: BB.00.01.03.1D.00.00.44.01.56.03.0C.80.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.88.B0 (35)
+15:03:01 [D][pioneer.climate:182]: Waiting on busy state to clear, 2 cycles left
+15:03:03 [D][pioneer.climate:182]: Waiting on busy state to clear, 1 cycles left
+15:03:07 [I][pioneer.climate:085]: State changed at 3: 0x4 -> 0x3
+15:03:07 [I][pioneer.climate:085]: State changed at 10: 0xe0 -> 0xa0
+15:03:07 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+15:03:07 [I][pioneer.climate:085]: State changed at 51: 0x8 -> 0x0
+15:03:07 [I][pioneer.climate:091]: Response: BB.01.00.03.37.04.00.34.A9.01.A0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.00.08.00.00.1A.00.00.00.00.1D (61)
+15:03:09 [I][pioneer.climate:085]: State changed at 3: 0x3 -> 0x4
+15:03:09 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.A0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.00.08.00.00.1A.00.00.00.00.1A (61)
+15:03:17 [I][pioneer.climate:421]: Already in target mode HEAT
+15:03:17 [I][pioneer.climate:348]: Already in target fan mode MEDIUM
+15:03:17 [D][pioneer.climate:494]: Already set to target temperature 25.5
+15:03:17 [I][pioneer.climate:597]: Send: BB.00.01.03.1D.00.00.44.01.56.3B.0C.80.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.08.88.80 (35)
+15:03:19 [D][pioneer.climate:182]: Waiting on busy state to clear, 2 cycles left
+15:03:21 [D][pioneer.climate:182]: Waiting on busy state to clear, 1 cycles left
+15:03:25 [W][pioneer.climate:118]: Unit state disagrees with commanded state after 2 polls, resyncing
+15:03:27 [I][pioneer.climate:085]: State changed at 3: 0x4 -> 0x3
+15:03:27 [I][pioneer.climate:085]: State changed at 10: 0xa0 -> 0xe0
+15:03:27 [I][pioneer.climate:085]: State changed at 51: 0x0 -> 0x8
+15:03:27 [I][pioneer.climate:091]: Response: BB.01.00.03.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.55 (61)
+15:03:29 [I][pioneer.climate:085]: State changed at 3: 0x3 -> 0x4
+15:03:29 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+15:03:31 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+15:03:31 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+15:03:33 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+15:03:33 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+15:03:45 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+15:03:45 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+15:03:51 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+15:03:51 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)
+15:04:01 [I][pioneer.climate:085]: State changed at 17: 0x73 -> 0x70
+15:04:01 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.70.2B.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.59 (61)
+15:04:05 [I][pioneer.climate:085]: State changed at 17: 0x70 -> 0x73
+15:04:05 [I][pioneer.climate:091]: Response: BB.01.00.04.37.04.00.34.A9.01.E0.00.00.00.00.00.00.73.23.88.00.00.00.00.00.00.00.00.00.00.70.FF.42.00.00.21.1F.21.00.00.C0.00.00.00.00.75.00.00.00.44.42.08.08.00.00.1A.00.00.00.00.52 (61)

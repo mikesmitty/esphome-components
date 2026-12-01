@@ -12,11 +12,15 @@ USB dongle pinout:
 
 The dongle design can be found here: https://github.com/mikesmitty/electronics-projects/tree/main/wyt-dongle
 
+IR support (Follow Me) needs ESPHome 2026.11.0 or later, which has the `pioneer_wyt` IR protocol built in
+([esphome/esphome#17175](https://github.com/esphome/esphome/pull/17175)). This repo's own copy of `remote_base` has been
+removed, so don't list it under `components`. On older ESPHome, pin `@pioneer-v0.4.2`.
+
 Example config entry:
 ```yaml
 external_components:
   - source: github://mikesmitty/esphome-components@main
-    components: [ pioneer, remote_base ]
+    components: [ pioneer ]
 
 climate:
   - platform: pioneer
@@ -42,24 +46,37 @@ uart:
   parity: EVEN
 
 # Optional I Feel/Follow Me support via IR transmitter (remote temperature sensor support)
-# This feature is still in an alpha-ish state at the moment. The IR protocol as used by the
-# remote has been fully decoded, but I'm not certain the feature is activated in the unit.
-# Even with the original remote it seems to have no real effect. The temp indicated doesn't
-# change what's shown in the pioneer app and the unit doesn't react aside from a beep
-# acknowledging the IR command was received.
+# The unit regulates on the transmitted temperature: it stops heating within a minute of a reading
+# above the setpoint and starts within a minute of one below it. The IR LED has to reach the unit's
+# receiver; a bare LED off a GPIO pin is weak, so drive it from 5 V through a transistor.
 remote_transmitter:
   pin: # Hardware-dependent
   carrier_duty_percent: 50%
+  # Either mode works, the component times the gap between its IR frames itself
+  non_blocking: true
 
 sensor:
   - platform: ...
     id: my_remote_temp_sensor
-    on_value:
-      then:
-        - pioneer_wyt.remote_temp:
-            # Requires conversion from fahrenheit to celsius (if needed) at the moment
-            temperature: !lambda "return fahrenheit_to_celsius(x);"
-            # beeper: false
+
+# The unit eventually drops back to its own sensor when Follow Me updates stop arriving (the factory
+# remote re-sends them on its own), so keep re-sending the reading even when it hasn't changed
+interval:
+  - interval: 5min
+    then:
+      - if:
+          condition:
+            lambda: "return id(my_remote_temp_sensor).has_state();"
+          then:
+            - pioneer_wyt.remote_temp:
+                # Requires conversion from fahrenheit to celsius (if needed) at the moment
+                temperature: !lambda "return fahrenheit_to_celsius(id(my_remote_temp_sensor).state);"
+                # beeper: false
+
+# To hand control back to the unit's own sensor right away (e.g. when the remote sensor becomes
+# unavailable) call:
+#   - pioneer_wyt.follow_me_off:
+#       # beeper: false
 ```
 
 Thanks to squidpickles' work to reverse engineer the communication protocol:  

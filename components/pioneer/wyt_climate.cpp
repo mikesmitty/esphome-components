@@ -8,6 +8,8 @@
 
 #include <cfloat>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <stdint.h>
 
 namespace esphome {
@@ -18,12 +20,11 @@ static const char *const TAG = "pioneer.climate";
 
 void WytClimate::setup() {
   this->set_supported_custom_fan_modes({"Medium-Low", "Medium-High", "Turbo"});
+  // The first reply initializes the climate state, see read_state_()
+  this->send_query_();
+}
 
-  if (!this->query_state_()) {
-    ESP_LOGE(TAG, "Status query timed out");
-    return;
-  }
-
+void WytClimate::init_from_state_() {
   // Set the current mode
   this->mode = this->get_mode();
   this->action = this->get_action();
@@ -40,39 +41,49 @@ void WytClimate::setup() {
   this->swing_mode = this->get_swing_mode();
   this->target_temperature = this->get_setpoint();
   this->current_temperature = this->get_temperature();
+  this->mismatch_polls_ = 0;
 
   this->publish_state();
 }
 
-bool WytClimate::query_state_(bool read_only) {
-  if (this->is_busy()) {
-    ESP_LOGD(TAG, "Waiting on busy state to clear before querying");
-    return true;
-  }
-  this->busy_++;
+void WytClimate::send_query_() {
+  // Throw away anything still in the RX buffer so the next frame read is the reply to this query. The unit answers
+  // every Set command with a status frame of its own, and it answers a query later than the UART read timeout. The
+  // old blocking read therefore never got the reply to its own query: it got whichever frame had been queued
+  // earlier, and fell another frame behind with every command. The resync then compared those stale frames against
+  // the commanded state and reverted Home Assistant before the unit's real state was read.
+  size_t stale = 0;
+  uint8_t byte;
+  while (this->available() && this->read_byte(&byte))
+    stale++;
+  if (stale > 0)
+    ESP_LOGD(TAG, "Discarded %u stale bytes before querying", (unsigned) stale);
 
-  if (!read_only) {
-    ESP_LOGV(TAG, "Sending query command");
-    this->write_array(WYT_QUERY_COMMAND, WYT_QUERY_COMMAND_SIZE);
-    this->flush();
-  }
+  ESP_LOGV(TAG, "Sending query command");
+  this->write_array(WYT_QUERY_COMMAND, WYT_QUERY_COMMAND_SIZE);
+  this->flush();
+  this->awaiting_reply_ = true;
+  this->query_sent_ms_ = millis();
+}
 
+void WytClimate::loop() {
+  if (!this->awaiting_reply_ || this->available() < WYT_QUERY_RESPONSE_SIZE)
+    return;
+  this->awaiting_reply_ = false;
+  ESP_LOGV(TAG, "Status reply arrived after %u ms", (unsigned) (millis() - this->query_sent_ms_));
+  this->read_state_();
+}
+
+bool WytClimate::read_state_() {
   static uint8_t buf_state_[WYT_QUERY_RESPONSE_SIZE];
-  bool result = this->read_array(buf_state_, WYT_QUERY_RESPONSE_SIZE);
-  this->busy_--;
-  if (!result)
+  if (!this->read_array(buf_state_, WYT_QUERY_RESPONSE_SIZE))
     return false;
 
   if (buf_state_[0] != 0xBB) {
     ESP_LOGW(TAG, "Invalid response header: 0x%x", buf_state_[0]);
-    if (!this->is_busy()) {
-      this->busy_++;
-      // Clear the buffer
-      uint8_t byte;
-      while (this->available()) {
-        this->read_byte(&byte);
-      }
-      this->busy_--;
+    // Clear the buffer
+    uint8_t byte;
+    while (this->available() && this->read_byte(&byte)) {
     }
     return false;
   }
@@ -87,7 +98,8 @@ bool WytClimate::query_state_(bool read_only) {
     this->raw_state_[i] = buf_state_[i];
   }
   if (state_changed) {
-    ESP_LOGI(TAG, "Response: %s", format_hex_pretty(buf_state_, WYT_QUERY_RESPONSE_SIZE).c_str());  // FIXME: Cleanup
+    char hex_buf[format_hex_pretty_size(WYT_QUERY_RESPONSE_SIZE)];
+    ESP_LOGI(TAG, "Response: %s", format_hex_pretty_to(hex_buf, buf_state_, WYT_QUERY_RESPONSE_SIZE, '.'));
   }
 
   uint8_t checksum = this->raw_state_[WYT_QUERY_RESPONSE_SIZE - 1];
@@ -100,20 +112,39 @@ bool WytClimate::query_state_(bool read_only) {
   StateResponse old_state = this->state_;
   this->state_ = new_state;
 
+  if (!this->have_state_) {
+    this->have_state_ = true;
+    this->init_from_state_();
+    return true;
+  }
+
   bool changed{false};
 
   // Only update control properties if the device state has actually changed.
   // This prevents overwriting the optimistic state set by Home Assistant with
   // the 'old' state from the device during the transition period.
+  //
+  // The exception is when the unit keeps reporting settings that disagree with what we last commanded. The command
+  // was most likely dropped, so after WYT_RESYNC_MISMATCH_POLLS consecutive polls the local state is resynced from
+  // the unit instead of leaving Home Assistant showing a state the unit never entered. Tolerating a single
+  // mismatched poll avoids reverting on one stale response.
+  bool resync = false;
+  if (this->local_state_matches_device_()) {
+    this->mismatch_polls_ = 0;
+  } else if (++this->mismatch_polls_ >= WYT_RESYNC_MISMATCH_POLLS) {
+    ESP_LOGW(TAG, "Unit state disagrees with commanded state after %u polls, resyncing", this->mismatch_polls_);
+    this->mismatch_polls_ = 0;
+    resync = true;
+  }
 
   // 1. Mode (Power + Mode)
-  if (new_state.power != old_state.power || new_state.mode != old_state.mode) {
+  if (resync || new_state.power != old_state.power || new_state.mode != old_state.mode) {
     changed = true;
     this->update_property_(this->mode, this->get_mode(), changed);
   }
 
   // 2. Fan Mode (FanSpeed + Mute + Turbo)
-  if (new_state.fan_speed != old_state.fan_speed || new_state.mute != old_state.mute ||
+  if (resync || new_state.fan_speed != old_state.fan_speed || new_state.mute != old_state.mute ||
       new_state.turbo != old_state.turbo) {
     changed = true;
     auto f_mode = this->get_pioneer_fan_mode();
@@ -138,14 +169,16 @@ bool WytClimate::query_state_(bool read_only) {
   }
 
   // 3. Swing Mode (H + V Flow + LeftRight/UpDown specific flows)
-  if (new_state.horizontal_flow != old_state.horizontal_flow || new_state.vertical_flow != old_state.vertical_flow ||
-      new_state.left_right_flow != old_state.left_right_flow || new_state.up_down_flow != old_state.up_down_flow) {
+  if (resync || new_state.horizontal_flow != old_state.horizontal_flow ||
+      new_state.vertical_flow != old_state.vertical_flow || new_state.left_right_flow != old_state.left_right_flow ||
+      new_state.up_down_flow != old_state.up_down_flow) {
     changed = true;
     this->update_property_(this->swing_mode, this->get_swing_mode(), changed);
   }
 
   // 4. Target Temperature (Setpoint Whole + Half)
-  if (new_state.setpoint_whole != old_state.setpoint_whole ||
+  // A resync leaves the target alone while the unit is off so a setpoint chosen ahead of turning it on survives.
+  if ((resync && new_state.power) || new_state.setpoint_whole != old_state.setpoint_whole ||
       new_state.setpoint_half_digit != old_state.setpoint_half_digit) {
     changed = true;
     this->update_property_(this->target_temperature, this->get_setpoint(), changed);
@@ -167,11 +200,13 @@ void WytClimate::update() {
     return;
   }
 
-  if (!this->query_state_())
-    ESP_LOGE(TAG, "Status query timed out");
+  if (this->awaiting_reply_)
+    ESP_LOGW(TAG, "No reply to the last status query after %u ms", (unsigned) (millis() - this->query_sent_ms_));
+  this->send_query_();
 
-  // Publish updates for the ancillary sensors
-  this->update_sensors_();
+  // Publish updates for the ancillary sensors once there is a state to publish
+  if (this->have_state_)
+    this->update_sensors_();
 }
 
 template<typename T> void WytClimate::update_property_(T &property, const T &value, bool &flag) {
@@ -179,6 +214,25 @@ template<typename T> void WytClimate::update_property_(T &property, const T &val
     property = value;
     flag = true;
   }
+}
+
+bool WytClimate::local_state_matches_device_() {
+  if (this->mode != this->get_mode())
+    return false;
+  if (this->swing_mode != this->get_swing_mode())
+    return false;
+  // The target temperature is only checked while the unit is on, see query_state_()
+  if (this->state_.power && this->target_temperature != this->get_setpoint())
+    return false;
+
+  // Mirror the fan mode mapping in query_state_(): a standard mode wins over a custom one
+  auto f_mode = this->get_pioneer_fan_mode();
+  if (f_mode.has_value())
+    return !this->has_custom_fan_mode() && this->fan_mode == f_mode;
+  auto c_f_mode = this->get_pioneer_custom_fan_mode();
+  if (c_f_mode.has_value())
+    return this->has_custom_fan_mode() && this->get_custom_fan_mode() == c_f_mode.value();
+  return !this->has_custom_fan_mode();
 }
 
 void WytClimate::update_sensors_() {
@@ -206,10 +260,14 @@ void WytClimate::update_sensors_() {
 }
 
 void WytClimate::refresh() {
+  // The command is built on top of the unit's last reported state, which is all zeros until the first reply
+  if (!this->have_state_) {
+    ESP_LOGW(TAG, "Ignoring settings change, no state read from the unit yet");
+    return;
+  }
   this->command = this->command_from_response(this->state_);
 
   this->switch_to_mode_(this->mode);
-  this->switch_to_action_(this->action);
   if (this->has_custom_fan_mode())
     this->switch_to_custom_fan_mode_(this->get_custom_fan_mode());
   else if (this->fan_mode.has_value())
@@ -247,6 +305,8 @@ void WytClimate::control(const climate::ClimateCall &call) {
   }
   */
 
+  climate::ClimateMode previous_mode = this->mode;
+
   if (call.get_mode().has_value())
     this->mode = *call.get_mode();
   if (call.get_fan_mode().has_value()) {
@@ -264,6 +324,20 @@ void WytClimate::control(const climate::ClimateCall &call) {
 
   // make any changes happen
   this->refresh();
+
+  if (this->mode != previous_mode) {
+    // Keep the reported action consistent with the new mode until the next poll reports what the unit is actually
+    // doing. The compressor takes a while to (re)start, so anything other than off is reported as idle for now.
+    if (this->mode == climate::CLIMATE_MODE_OFF) {
+      this->action = climate::CLIMATE_ACTION_OFF;
+    } else {
+      this->action = climate::CLIMATE_ACTION_IDLE;
+    }
+  }
+
+  // ClimateCall::perform() does not publish, so without this Home Assistant would only learn about the change once
+  // the busy window expires and a poll reports it.
+  this->publish_state();
 }
 
 climate::ClimateTraits WytClimate::traits() {
@@ -293,17 +367,9 @@ climate::ClimateTraits WytClimate::traits() {
   return traits;
 }
 
-void WytClimate::switch_to_action_(climate::ClimateAction action) {
-  if (action == this->get_action()) {
-    ESP_LOGI(TAG, "Already showing target action %s", climate::climate_action_to_string(action));
-    return;
-  }
-  this->action = this->get_action();
-}
-
 void WytClimate::switch_to_fan_mode_(climate::ClimateFanMode fan_mode) {
   if (fan_mode == this->get_pioneer_fan_mode()) {
-    ESP_LOGI(TAG, "Already in target fan mode %s", climate::climate_fan_mode_to_string(fan_mode));
+    ESP_LOGI(TAG, "Already in target fan mode %s", LOG_STR_ARG(climate::climate_fan_mode_to_string(fan_mode)));
     return;
   }
 
@@ -376,7 +442,7 @@ void WytClimate::switch_to_custom_fan_mode_(std::string custom_fan_mode) {
 
 void WytClimate::switch_to_mode_(climate::ClimateMode mode) {
   if (mode == this->get_mode()) {
-    ESP_LOGI(TAG, "Already in target mode %s", climate::climate_mode_to_string(mode));
+    ESP_LOGI(TAG, "Already in target mode %s", LOG_STR_ARG(climate::climate_mode_to_string(mode)));
     return;
   }
 
@@ -411,7 +477,7 @@ void WytClimate::switch_to_mode_(climate::ClimateMode mode) {
 
 void WytClimate::switch_to_swing_mode_(climate::ClimateSwingMode swing_mode) {
   if (swing_mode == this->get_swing_mode()) {
-    ESP_LOGI(TAG, "Already in target swing mode %s", climate::climate_swing_mode_to_string(swing_mode));
+    ESP_LOGI(TAG, "Already in target swing mode %s", LOG_STR_ARG(climate::climate_swing_mode_to_string(swing_mode)));
     return;
   }
 
@@ -552,7 +618,8 @@ SetCommand WytClimate::command_from_response(const StateResponse &response) {
 void WytClimate::send_command(SetCommand &command) {
   command.left_right_flow = static_cast<LeftRightFlow>(static_cast<uint8_t>(command.left_right_flow) | 0x80);
   command.checksum = this->checksum(command);
-  ESP_LOGI(TAG, "Send: %s", format_hex_pretty(command.bytes, WYT_STATE_COMMAND_SIZE).c_str());
+  char hex_buf[format_hex_pretty_size(WYT_STATE_COMMAND_SIZE)];
+  ESP_LOGI(TAG, "Send: %s", format_hex_pretty_to(hex_buf, command.bytes, WYT_STATE_COMMAND_SIZE, '.'));
   this->write_array(command.bytes, WYT_STATE_COMMAND_SIZE);
   this->flush();
   /*
@@ -560,6 +627,8 @@ void WytClimate::send_command(SetCommand &command) {
   when changing multiple options in quick succession.
   */
   this->busy_ = this->command_delay_;
+  // A new command starts a new transition, so restart the disagreement count
+  this->mismatch_polls_ = 0;
 }
 
 StateResponse WytClimate::response_from_bytes(const uint8_t buffer[WYT_QUERY_RESPONSE_SIZE]) {
@@ -592,7 +661,7 @@ climate::ClimateAction WytClimate::get_action() {
     case climate::CLIMATE_MODE_FAN_ONLY:
       return climate::CLIMATE_ACTION_FAN;
     default:
-      ESP_LOGE(TAG, "Unknown mode: %s", climate::climate_mode_to_string(this->get_mode()));
+      ESP_LOGE(TAG, "Unknown mode: %s", LOG_STR_ARG(climate::climate_mode_to_string(this->get_mode())));
       return climate::CLIMATE_ACTION_OFF;
   }
 }
@@ -726,8 +795,11 @@ IrFanCommand WytClimate::get_fan_command_from_state() {
   }
   command.unknown2 = 1;
   command.mute = this->state_.mute;  // AKA silent mode
-  command.horizontal_swing = this->state_.horizontal_flow ? IrSwing::On : IrSwing::Off;
-  command.vertical_swing = this->state_.vertical_flow ? IrSwing::On : IrSwing::Off;
+  command.swing = (this->state_.horizontal_flow ? WYT_IR_FAN_SWING_HORIZONTAL : 0) |
+                  (this->state_.vertical_flow ? WYT_IR_FAN_SWING_VERTICAL : 0);
+  // Byte 8 is 0xC0 in every FAN message captured from the factory remote, regardless of the other settings in the
+  // message. The unit silently ignores the whole transmission without it.
+  command.unknown5 = 0xC0;
   return command;
 }
 
@@ -774,43 +846,87 @@ IrGeneralCommand WytClimate::get_general_command_from_state() {
 
   if (this->state_.up_down_flow == UpDownFlow::UpDownFlow)
     command.up_down_flow = IrUpDownFlow::UpDownFlow;
-  if (this->state_.left_right_flow == LeftRightFlow::LeftRightFlow)
-    command.left_right_flow = IrLeftRightFlow::LeftRightFlow;
+  // The factory remote sends Off (0x10) rather than 0x00 when horizontal swing is off
+  command.left_right_flow = this->state_.left_right_flow == LeftRightFlow::LeftRightFlow
+                                ? IrLeftRightFlow::LeftRightFlow
+                                : IrLeftRightFlow::Off;
 
   command.setpoint_whole_number = 31 - static_cast<uint8_t>(this->target_temperature);
   command.setpoint_half_digit = this->state_.setpoint_half_digit;
   return command;
 }
-#endif
 
-void WytClimate::do_remote_temp(float temp_c, bool beeper) {
-#ifdef USE_REMOTE_TRANSMITTER
+void WytClimate::transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool beeper) {
+  // The IR frames carry every setting, built from the unit's last reported state. Before the first reply that state
+  // is all zeros, power off included, so sending now would switch the unit off.
+  if (!this->have_state_) {
+    ESP_LOGW(TAG, "Ignoring IR follow me, no state read from the unit yet");
+    return;
+  }
   IrFanCommand fan_command = this->get_fan_command_from_state();
   IrGeneralCommand general_command = this->get_general_command_from_state();
 
-  general_command.remote_temp = static_cast<uint8_t>(round(temp_c));
-  general_command.follow_me = true;
+  general_command.remote_temp = remote_temp;
+  general_command.follow_me = follow_me;
   general_command.beeper = this->enable_beeper_ || beeper;
 
   remote_base::PioneerWytData fan_data(
       std::vector<uint8_t>(fan_command.bytes, fan_command.bytes + WYT_REMOTE_COMMAND_SIZE));
   remote_base::PioneerWytData general_data(
       std::vector<uint8_t>(general_command.bytes, general_command.bytes + WYT_REMOTE_COMMAND_SIZE));
+  // encode() sends the bytes as given, so fill in the checksum first or the unit drops the frame
+  fan_data.finalize();
+  general_data.finalize();
 
-  // Transmit the fan command first (always required)
+  // The fan frame always goes first, then the general frame after a gap. The timeouts are named, so a newer call
+  // replaces a sequence that hasn't finished going out instead of interleaving with it
+  this->cancel_timeout("ir_general");
+  this->set_timeout("ir_fan", this->ir_wait_ms_(), [this, fan_data, general_data]() {
+    this->transmit_ir_frame_(fan_data);
+    this->set_timeout("ir_general", this->ir_wait_ms_(),
+                      [this, general_data]() { this->transmit_ir_frame_(general_data); });
+  });
+}
+
+void WytClimate::transmit_ir_frame_(const remote_base::PioneerWytData &data) {
   auto transmit = this->transmitter_->transmit();
-  remote_base::PioneerWytProtocol().encode(transmit.get_data(), fan_data);
+  remote_base::PioneerWytProtocol().encode(transmit.get_data(), data);
+  uint32_t frame_us = 0;
+  for (int32_t duration : transmit.get_data()->get_data())
+    frame_us += std::abs(duration);
+
+  // perform() returns once the frame is out in blocking mode but right away in non-blocking mode (the ESP32
+  // default), so time the gap from the start of the frame rather than from when perform() returns
+  uint32_t start = millis();
   transmit.perform();
+  this->ir_ready_ms_ = start + (frame_us + 999) / 1000 + WYT_IR_FRAME_GAP_MS;
+}
 
-  // Pause for 70ms between first and second command
-  delay_microseconds_safe(70000);
+uint32_t WytClimate::ir_wait_ms_() const {
+  int32_t wait = static_cast<int32_t>(this->ir_ready_ms_ - millis());
+  return wait > 0 ? static_cast<uint32_t>(wait) : 0;
+}
+#endif
 
-  // Transmit the general command
-  transmit = this->transmitter_->transmit();
-  remote_base::PioneerWytProtocol().encode(transmit.get_data(), general_data);
-  transmit.perform();
+void WytClimate::do_remote_temp(float temp_c, bool beeper) {
+#ifdef USE_REMOTE_TRANSMITTER
+  if (std::isnan(temp_c)) {
+    ESP_LOGW(TAG, "Ignoring remote temp action without a temperature");
+    return;
+  }
+  uint8_t remote_temp = static_cast<uint8_t>(round(temp_c));
+  ESP_LOGD(TAG, "Remote temp action called with: %0.1f °C, rounded to: %u °C", temp_c, remote_temp);
+  this->transmit_follow_me_(remote_temp, true, beeper);
+#else
+  ESP_LOGW(TAG, "Action needs remote_transmitter component");
+#endif
+}
 
-  ESP_LOGD(TAG, "Remote temp action called with: %0.1f °C, rounded to: %u °C", temp_c, general_command.remote_temp);
+void WytClimate::do_follow_me_off(bool beeper) {
+#ifdef USE_REMOTE_TRANSMITTER
+  // The factory remote leaves follow me mode with the follow_me flag cleared and a remote temp of 0
+  ESP_LOGD(TAG, "Follow me off action called");
+  this->transmit_follow_me_(0, false, beeper);
 #else
   ESP_LOGW(TAG, "Action needs remote_transmitter component");
 #endif
