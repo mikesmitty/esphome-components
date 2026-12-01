@@ -45,6 +45,13 @@ WytClimate = pioneer_wyt_ns.class_(
 )
 
 
+def _validate_ir_esphome_version(config):
+    # The pioneer_wyt IR protocol is built into ESPHome since 2026.11.0 and this repo no longer ships its own copy
+    if CONF_TRANSMITTER_ID in config:
+        cv.require_esphome_version(2026, 11, 0)(config)
+    return config
+
+
 CONFIG_SCHEMA = cv.All(
     climate.climate_schema(WytClimate)
     .extend(
@@ -88,7 +95,8 @@ CONFIG_SCHEMA = cv.All(
     )
     .extend(uart.UART_DEVICE_SCHEMA)
     .extend(cv.COMPONENT_SCHEMA)
-    .extend(cv.polling_component_schema("2s"))
+    .extend(cv.polling_component_schema("2s")),
+    _validate_ir_esphome_version,
 )
 
 RemoteTempAction = pioneer_wyt_ns.class_("RemoteTempAction", automation.Action)
