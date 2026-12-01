@@ -108,6 +108,13 @@ bool WytClimate::read_state_() {
     return false;
   }
 
+  // Check before copying into raw_state_, so a corrupt frame doesn't show up as changes in the next good one's log
+  uint8_t checksum = buf_state_[WYT_QUERY_RESPONSE_SIZE - 1];
+  if (checksum != this->response_checksum(buf_state_)) {
+    ESP_LOGW(TAG, "Checksum mismatch: 0x%x != 0x%x", checksum, this->response_checksum(buf_state_));
+    return false;
+  }
+
   bool state_changed = false;                          // FIXME: Cleanup
   for (int i = 0; i < WYT_QUERY_RESPONSE_SIZE; i++) {  // FIXME: Copy the whole array at once later instead of looping
     if (i != 18 && i != 30 && i != 34 && i != 35 && i != 36 && i != 37 && i != 38 && i != 39 && i != 45 && i != 46 &&
@@ -120,12 +127,6 @@ bool WytClimate::read_state_() {
   if (state_changed) {
     char hex_buf[format_hex_pretty_size(WYT_QUERY_RESPONSE_SIZE)];
     ESP_LOGI(TAG, "Response: %s", format_hex_pretty_to(hex_buf, buf_state_, WYT_QUERY_RESPONSE_SIZE, '.'));
-  }
-
-  uint8_t checksum = this->raw_state_[WYT_QUERY_RESPONSE_SIZE - 1];
-  if (checksum != this->response_checksum(this->raw_state_)) {
-    ESP_LOGW(TAG, "Checksum mismatch: 0x%x != 0x%x", checksum, this->response_checksum(this->raw_state_));
-    return false;
   }
 
   StateResponse new_state = response_from_bytes(this->raw_state_);
