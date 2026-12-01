@@ -28,6 +28,19 @@ static const uint8_t WYT_STATE_COMMAND_SIZE = 35;
 static const uint8_t WYT_RESYNC_MISMATCH_POLLS = 2;
 // Silence between IR frames, as the factory remote leaves; the unit rejects frames that run together
 static const uint32_t WYT_IR_FRAME_GAP_MS = 70;
+// How long to wait for the unit to answer a query or command before giving up on the reply. It normally starts
+// answering ~200 ms after the request.
+static const uint32_t WYT_REPLY_TIMEOUT_MS = 1000;
+// A setpoint change over UART took the unit out of follow me each time it was tried, so after any command the last
+// reading is sent again, unless it is older than this
+static const uint32_t WYT_FOLLOW_ME_REASSERT_MAX_AGE_MS = 10 * 60 * 1000;
+
+// Which request the unit is still answering
+enum class PendingReply : uint8_t {
+  None,
+  Query,
+  Command,
+};
 
 enum class Source : uint8_t {
   Controller = 0x00,
@@ -367,12 +380,18 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   uint8_t command_delay_{2};
   uint8_t mismatch_polls_{0};
 
-  // The unit takes longer than the UART read timeout to answer a status query, so update() sends the query and
-  // loop() reads the reply once it has arrived
-  bool awaiting_reply_{false};
-  uint32_t query_sent_ms_{0};
+  // The unit takes longer than the UART read timeout to answer, so update() sends the query and loop() reads the
+  // reply once it has arrived. Nothing else is written until the reply is in or WYT_REPLY_TIMEOUT_MS has passed,
+  // since a command sent while the unit was still answering a query has been seen to go ignored.
+  PendingReply awaiting_reply_{PendingReply::None};
+  uint32_t request_sent_ms_{0};
+  // A command waiting for the unit to finish answering, sent from loop()
+  bool command_pending_{false};
   // Set once the first reply has been read and the climate state initialized from it
   bool have_state_{false};
+  // Whether state_ reflects the unit's current settings: set by each status reply, cleared by each command until
+  // the first reply after it
+  bool state_current_{false};
 
   // The current state of the extra sensors
   bool defrosting_{false};
@@ -388,9 +407,17 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   RemoteTransmitterBase *transmitter_{nullptr};
   // millis() once the gap after the last IR frame has passed and the next one may start
   uint32_t ir_ready_ms_{0};
+  // The latest follow me request, when it was made, and whether it still needs to go out
+  bool follow_me_pending_{false};
+  uint8_t follow_me_remote_temp_{0};
+  bool follow_me_enabled_{false};
+  bool follow_me_beeper_{false};
+  uint32_t follow_me_requested_ms_{0};
 
-  // Transmit the fan and general IR messages the factory remote sends for follow me mode
+  // Queue the fan and general IR messages the factory remote sends for follow me mode
   void transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool beeper);
+  // Send the queued follow me messages once state_ reflects the unit's current settings
+  void send_pending_follow_me_();
   // Send one IR frame and note when the next one may follow
   void transmit_ir_frame_(const remote_base::PioneerWytData &data);
   // How long until the gap after the last IR frame has passed
@@ -425,6 +452,8 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   void switch_to_setpoint_temperature_();
   void set_temperature_(SetCommand &command, const float temp_c);
 
+  // Read and throw away everything in the RX buffer, returning how many bytes that was
+  size_t discard_rx_();
   // Discard anything left in the RX buffer and ask the unit for its state. loop() reads the reply.
   void send_query_();
   // Read the reply to the last query and update the climate state from it
@@ -444,8 +473,10 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   SetCommand command_from_bytes(const uint8_t buffer[WYT_STATE_COMMAND_SIZE]);
   SetCommand command_from_response(const StateResponse &response);
 
-  // Send a command to the WYT MCU
-  void send_command(SetCommand &command);
+  // Send `command` to the WYT MCU, once the unit has answered the last request
+  void send_command();
+  // Write `command` to the UART now
+  void write_command_();
 
   binary_sensor::BinarySensor *defrost_binary_sensor_{nullptr};
   sensor::Sensor *indoor_fan_speed_sensor_{nullptr};

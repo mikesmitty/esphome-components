@@ -46,32 +46,60 @@ void WytClimate::init_from_state_() {
   this->publish_state();
 }
 
+size_t WytClimate::discard_rx_() {
+  size_t discarded = 0;
+  uint8_t byte;
+  while (this->available() && this->read_byte(&byte))
+    discarded++;
+  return discarded;
+}
+
 void WytClimate::send_query_() {
   // Throw away anything still in the RX buffer so the next frame read is the reply to this query. The unit answers
   // every Set command with a status frame of its own, and it answers a query later than the UART read timeout. The
   // old blocking read therefore never got the reply to its own query: it got whichever frame had been queued
   // earlier, and fell another frame behind with every command. The resync then compared those stale frames against
   // the commanded state and reverted Home Assistant before the unit's real state was read.
-  size_t stale = 0;
-  uint8_t byte;
-  while (this->available() && this->read_byte(&byte))
-    stale++;
+  size_t stale = this->discard_rx_();
   if (stale > 0)
     ESP_LOGD(TAG, "Discarded %u stale bytes before querying", (unsigned) stale);
 
   ESP_LOGV(TAG, "Sending query command");
   this->write_array(WYT_QUERY_COMMAND, WYT_QUERY_COMMAND_SIZE);
   this->flush();
-  this->awaiting_reply_ = true;
-  this->query_sent_ms_ = millis();
+  this->awaiting_reply_ = PendingReply::Query;
+  this->request_sent_ms_ = millis();
 }
 
 void WytClimate::loop() {
-  if (!this->awaiting_reply_ || this->available() < WYT_QUERY_RESPONSE_SIZE)
-    return;
-  this->awaiting_reply_ = false;
-  ESP_LOGV(TAG, "Status reply arrived after %u ms", (unsigned) (millis() - this->query_sent_ms_));
-  this->read_state_();
+  if (this->awaiting_reply_ != PendingReply::None) {
+    uint32_t elapsed = millis() - this->request_sent_ms_;
+    if (this->available() >= WYT_QUERY_RESPONSE_SIZE) {
+      PendingReply reply = this->awaiting_reply_;
+      this->awaiting_reply_ = PendingReply::None;
+      ESP_LOGV(TAG, "Reply arrived after %u ms", (unsigned) elapsed);
+      if (reply == PendingReply::Query) {
+        if (this->read_state_()) {
+          this->state_current_ = true;
+#ifdef USE_REMOTE_TRANSMITTER
+          this->send_pending_follow_me_();
+#endif
+        }
+      } else {
+        // The unit answers a command with a status frame too. The next query reads the new state instead.
+        this->discard_rx_();
+      }
+    } else if (elapsed >= WYT_REPLY_TIMEOUT_MS) {
+      ESP_LOGW(TAG, "No reply to the last %s after %u ms",
+               this->awaiting_reply_ == PendingReply::Query ? "status query" : "command", (unsigned) elapsed);
+      this->awaiting_reply_ = PendingReply::None;
+    } else {
+      return;
+    }
+  }
+
+  if (this->command_pending_)
+    this->write_command_();
 }
 
 bool WytClimate::read_state_() {
@@ -81,10 +109,14 @@ bool WytClimate::read_state_() {
 
   if (buf_state_[0] != 0xBB) {
     ESP_LOGW(TAG, "Invalid response header: 0x%x", buf_state_[0]);
-    // Clear the buffer
-    uint8_t byte;
-    while (this->available() && this->read_byte(&byte)) {
-    }
+    this->discard_rx_();
+    return false;
+  }
+
+  // Check before copying into raw_state_, so a corrupt frame doesn't show up as changes in the next good one's log
+  uint8_t checksum = buf_state_[WYT_QUERY_RESPONSE_SIZE - 1];
+  if (checksum != this->response_checksum(buf_state_)) {
+    ESP_LOGW(TAG, "Checksum mismatch: 0x%x != 0x%x", checksum, this->response_checksum(buf_state_));
     return false;
   }
 
@@ -100,12 +132,6 @@ bool WytClimate::read_state_() {
   if (state_changed) {
     char hex_buf[format_hex_pretty_size(WYT_QUERY_RESPONSE_SIZE)];
     ESP_LOGI(TAG, "Response: %s", format_hex_pretty_to(hex_buf, buf_state_, WYT_QUERY_RESPONSE_SIZE, '.'));
-  }
-
-  uint8_t checksum = this->raw_state_[WYT_QUERY_RESPONSE_SIZE - 1];
-  if (checksum != this->response_checksum(this->raw_state_)) {
-    ESP_LOGW(TAG, "Checksum mismatch: 0x%x != 0x%x", checksum, this->response_checksum(this->raw_state_));
-    return false;
   }
 
   StateResponse new_state = response_from_bytes(this->raw_state_);
@@ -200,9 +226,9 @@ void WytClimate::update() {
     return;
   }
 
-  if (this->awaiting_reply_)
-    ESP_LOGW(TAG, "No reply to the last status query after %u ms", (unsigned) (millis() - this->query_sent_ms_));
-  this->send_query_();
+  // A command waiting to go out is sent first, and its busy window then delays the next query
+  if (this->awaiting_reply_ == PendingReply::None && !this->command_pending_)
+    this->send_query_();
 
   // Publish updates for the ancillary sensors once there is a state to publish
   if (this->have_state_)
@@ -276,7 +302,7 @@ void WytClimate::refresh() {
   this->validate_target_temperature();
   this->switch_to_setpoint_temperature_();
 
-  this->send_command(this->command);
+  this->send_command();
 }
 
 void WytClimate::validate_target_temperature() {
@@ -615,13 +641,44 @@ SetCommand WytClimate::command_from_response(const StateResponse &response) {
   return command;
 }
 
-void WytClimate::send_command(SetCommand &command) {
+void WytClimate::send_command() {
+  // A command sent while the unit was still answering a query has been seen to go ignored, and the resync then
+  // reverts Home Assistant, so loop() sends it once the reply is in. Further changes made in the meantime update
+  // `command` and go out with it.
+  this->command_pending_ = true;
+  if (this->awaiting_reply_ != PendingReply::None) {
+    ESP_LOGD(TAG, "Waiting for the unit to finish answering before sending the command");
+    return;
+  }
+  this->write_command_();
+}
+
+void WytClimate::write_command_() {
+  this->command_pending_ = false;
+  SetCommand &command = this->command;
   command.left_right_flow = static_cast<LeftRightFlow>(static_cast<uint8_t>(command.left_right_flow) | 0x80);
   command.checksum = this->checksum(command);
   char hex_buf[format_hex_pretty_size(WYT_STATE_COMMAND_SIZE)];
   ESP_LOGI(TAG, "Send: %s", format_hex_pretty_to(hex_buf, command.bytes, WYT_STATE_COMMAND_SIZE, '.'));
+  this->discard_rx_();
   this->write_array(command.bytes, WYT_STATE_COMMAND_SIZE);
   this->flush();
+  this->awaiting_reply_ = PendingReply::Command;
+  this->request_sent_ms_ = millis();
+  this->state_current_ = false;
+#ifdef USE_REMOTE_TRANSMITTER
+  // IR frames still waiting to go out were built from the settings this command replaces and would put them back.
+  // A command also appears to take the unit out of follow me, so put that back too if the unit stays on and the
+  // reading is recent. Either goes out once the unit reports the new settings.
+  bool ir_queued = this->cancel_timeout("ir_fan");
+  ir_queued |= this->cancel_timeout("ir_general");
+  bool reassert = this->follow_me_enabled_ && this->mode != climate::CLIMATE_MODE_OFF &&
+                  millis() - this->follow_me_requested_ms_ < WYT_FOLLOW_ME_REASSERT_MAX_AGE_MS;
+  if (ir_queued || reassert) {
+    ESP_LOGD(TAG, "Sending IR follow me again once the unit reports this command's settings");
+    this->follow_me_pending_ = true;
+  }
+#endif
   /*
   Wait N cycles to publish state after sending a command to reduce flip-flopping in the UI
   when changing multiple options in quick succession.
@@ -817,7 +874,11 @@ IrGeneralCommand WytClimate::get_general_command_from_state() {
   command.disable_display = !this->enable_display_;
   command.eco = this->state_.eco;
 
-  switch (this->mode) {
+  // Every setting comes from what the unit last reported, so a follow me frame never changes anything else. Taking
+  // the mode and setpoint from Home Assistant instead could send a setting the unit never applied, or a setpoint
+  // whose whole and half degrees came from different sides.
+  climate::ClimateMode mode = this->get_mode();
+  switch (mode) {
     case climate::CLIMATE_MODE_COOL:
       command.mode = IrMode::Cool;
       break;
@@ -841,7 +902,7 @@ IrGeneralCommand WytClimate::get_general_command_from_state() {
     command.aux_mode = IrAuxMode::Turbo;
   else if (this->state_.sleep != SleepMode::Off)
     command.aux_mode = IrAuxMode::Sleep;
-  else if (this->mode == climate::CLIMATE_MODE_DRY)
+  else if (mode == climate::CLIMATE_MODE_DRY)
     command.aux_mode = IrAuxMode::Dry;
 
   if (this->state_.up_down_flow == UpDownFlow::UpDownFlow)
@@ -851,24 +912,37 @@ IrGeneralCommand WytClimate::get_general_command_from_state() {
                                 ? IrLeftRightFlow::LeftRightFlow
                                 : IrLeftRightFlow::Off;
 
-  command.setpoint_whole_number = 31 - static_cast<uint8_t>(this->target_temperature);
+  command.setpoint_whole_number = 31 - static_cast<uint8_t>(this->get_setpoint());
   command.setpoint_half_digit = this->state_.setpoint_half_digit;
   return command;
 }
 
 void WytClimate::transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool beeper) {
-  // The IR frames carry every setting, built from the unit's last reported state. Before the first reply that state
-  // is all zeros, power off included, so sending now would switch the unit off.
-  if (!this->have_state_) {
-    ESP_LOGW(TAG, "Ignoring IR follow me, no state read from the unit yet");
+  // A newer request replaces one still being held
+  this->follow_me_remote_temp_ = remote_temp;
+  this->follow_me_enabled_ = follow_me;
+  this->follow_me_beeper_ = beeper;
+  this->follow_me_requested_ms_ = millis();
+  this->follow_me_pending_ = true;
+  if (!this->state_current_)
+    ESP_LOGD(TAG, "Holding IR follow me until the unit reports its current settings");
+  this->send_pending_follow_me_();
+}
+
+void WytClimate::send_pending_follow_me_() {
+  // The IR frames carry every setting, built from the unit's last reported state. Until the first reply that state
+  // is all zeros, power off included, and after a command it holds the settings the command replaced. Sending then
+  // would switch the unit off or undo the command, so wait for the next reply.
+  if (!this->follow_me_pending_ || !this->state_current_)
     return;
-  }
+  this->follow_me_pending_ = false;
+
   IrFanCommand fan_command = this->get_fan_command_from_state();
   IrGeneralCommand general_command = this->get_general_command_from_state();
 
-  general_command.remote_temp = remote_temp;
-  general_command.follow_me = follow_me;
-  general_command.beeper = this->enable_beeper_ || beeper;
+  general_command.remote_temp = this->follow_me_remote_temp_;
+  general_command.follow_me = this->follow_me_enabled_;
+  general_command.beeper = this->enable_beeper_ || this->follow_me_beeper_;
 
   remote_base::PioneerWytData fan_data(
       std::vector<uint8_t>(fan_command.bytes, fan_command.bytes + WYT_REMOTE_COMMAND_SIZE));
