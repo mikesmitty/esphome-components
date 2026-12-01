@@ -668,11 +668,14 @@ void WytClimate::write_command_() {
   this->state_current_ = false;
 #ifdef USE_REMOTE_TRANSMITTER
   // IR frames still waiting to go out were built from the settings this command replaces and would put them back.
-  // Send them again once the unit reports the new settings.
+  // A command also appears to take the unit out of follow me, so put that back too if the unit stays on and the
+  // reading is recent. Either goes out once the unit reports the new settings.
   bool ir_queued = this->cancel_timeout("ir_fan");
   ir_queued |= this->cancel_timeout("ir_general");
-  if (ir_queued) {
-    ESP_LOGD(TAG, "Holding IR follow me frames until the unit reports this command's settings");
+  bool reassert = this->follow_me_enabled_ && this->mode != climate::CLIMATE_MODE_OFF &&
+                  millis() - this->follow_me_requested_ms_ < WYT_FOLLOW_ME_REASSERT_MAX_AGE_MS;
+  if (ir_queued || reassert) {
+    ESP_LOGD(TAG, "Sending IR follow me again once the unit reports this command's settings");
     this->follow_me_pending_ = true;
   }
 #endif
@@ -919,6 +922,7 @@ void WytClimate::transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool b
   this->follow_me_remote_temp_ = remote_temp;
   this->follow_me_enabled_ = follow_me;
   this->follow_me_beeper_ = beeper;
+  this->follow_me_requested_ms_ = millis();
   this->follow_me_pending_ = true;
   if (!this->state_current_)
     ESP_LOGD(TAG, "Holding IR follow me until the unit reports its current settings");

@@ -31,6 +31,9 @@ static const uint32_t WYT_IR_FRAME_GAP_MS = 70;
 // How long to wait for the unit to answer a query or command before giving up on the reply. It normally starts
 // answering ~200 ms after the request.
 static const uint32_t WYT_REPLY_TIMEOUT_MS = 1000;
+// A setpoint change over UART took the unit out of follow me each time it was tried, so after any command the last
+// reading is sent again, unless it is older than this
+static const uint32_t WYT_FOLLOW_ME_REASSERT_MAX_AGE_MS = 10 * 60 * 1000;
 
 // Which request the unit is still answering
 enum class PendingReply : uint8_t {
@@ -404,11 +407,12 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   RemoteTransmitterBase *transmitter_{nullptr};
   // millis() once the gap after the last IR frame has passed and the next one may start
   uint32_t ir_ready_ms_{0};
-  // The latest follow me request, and whether it still needs to go out
+  // The latest follow me request, when it was made, and whether it still needs to go out
   bool follow_me_pending_{false};
   uint8_t follow_me_remote_temp_{0};
   bool follow_me_enabled_{false};
   bool follow_me_beeper_{false};
+  uint32_t follow_me_requested_ms_{0};
 
   // Queue the fan and general IR messages the factory remote sends for follow me mode
   void transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool beeper);

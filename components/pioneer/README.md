@@ -60,7 +60,10 @@ sensor:
     id: my_remote_temp_sensor
 
 # The unit eventually drops back to its own sensor when Follow Me updates stop arriving (the factory
-# remote re-sends them on its own), so keep re-sending the reading even when it hasn't changed
+# remote re-sends them on its own), so keep re-sending the reading even when it hasn't changed.
+# A setpoint change sent over UART has also taken the unit out of Follow Me in testing, so after any
+# settings change the component sends the last reading again once the unit reports the change, if
+# that reading is under 10 minutes old.
 interval:
   - interval: 5min
     then:
