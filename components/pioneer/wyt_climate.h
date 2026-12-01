@@ -31,9 +31,10 @@ static const uint32_t WYT_IR_FRAME_GAP_MS = 70;
 // How long to wait for the unit to answer a query or command before giving up on the reply. It normally starts
 // answering ~200 ms after the request.
 static const uint32_t WYT_REPLY_TIMEOUT_MS = 1000;
-// A setpoint change over UART took the unit out of follow me each time it was tried, so after any command the last
-// reading is sent again, unless it is older than this
-static const uint32_t WYT_FOLLOW_ME_REASSERT_MAX_AGE_MS = 10 * 60 * 1000;
+// Follow me counts as active until the last reading is this old. While it is, the reading is sent again after any
+// command, since a setpoint change over UART took the unit out of follow me each time it was tried, and
+// follow_me_sensor is reported as the current temperature.
+static const uint32_t WYT_FOLLOW_ME_MAX_AGE_MS = 10 * 60 * 1000;
 
 // Which request the unit is still answering
 enum class PendingReply : uint8_t {
@@ -316,6 +317,8 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   void set_outdoor_fan_speed_sensor(sensor::Sensor *sensor) { this->outdoor_fan_speed_sensor_ = sensor; }
   void set_outdoor_temperature_sensor(sensor::Sensor *sensor) { this->outdoor_sensor_ = sensor; }
   void set_power_sensor(sensor::Sensor *sensor) { this->power_sensor_ = sensor; }
+  void set_indoor_temperature_sensor(sensor::Sensor *sensor) { this->indoor_sensor_ = sensor; }
+  void set_follow_me_sensor(sensor::Sensor *sensor) { this->follow_me_sensor_ = sensor; }
 #ifdef USE_REMOTE_TRANSMITTER
   void set_transmitter(remote_base::RemoteTransmitterBase *transmitter) { this->transmitter_ = transmitter; }
 #endif
@@ -394,6 +397,7 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   bool state_current_{false};
 
   // The current state of the extra sensors
+  float indoor_temperature_{NAN};
   bool defrosting_{false};
   uint8_t indoor_fan_speed_{0};
   uint8_t outdoor_fan_speed_{0};
@@ -429,6 +433,11 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
 
   // Update the ancillary sensors
   void update_sensors_();
+
+  // Whether the last follow me request turned it on and is recent enough to still count, see WYT_FOLLOW_ME_MAX_AGE_MS
+  bool follow_me_active_() const;
+  // The temperature to report: follow_me_sensor while follow me is active, otherwise the unit's own reading
+  float get_current_temperature_();
 
   // Override control to change settings of the climate device.
   void control(const climate::ClimateCall &call) override;
@@ -483,6 +492,9 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   sensor::Sensor *outdoor_fan_speed_sensor_{nullptr};
   sensor::Sensor *outdoor_sensor_{nullptr};
   sensor::Sensor *power_sensor_{nullptr};
+  sensor::Sensor *indoor_sensor_{nullptr};
+  // The room sensor the follow me readings come from, in °C
+  sensor::Sensor *follow_me_sensor_{nullptr};
 
   /* FIXME: Implement or cleanup
   // The set of standard preset configurations this thermostat supports (Eg. AWAY, ECO, etc)
