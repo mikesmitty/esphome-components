@@ -857,6 +857,12 @@ IrGeneralCommand WytClimate::get_general_command_from_state() {
 }
 
 void WytClimate::transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool beeper) {
+  // The IR frames carry every setting, built from the unit's last reported state. Before the first reply that state
+  // is all zeros, power off included, so sending now would switch the unit off.
+  if (!this->have_state_) {
+    ESP_LOGW(TAG, "Ignoring IR follow me, no state read from the unit yet");
+    return;
+  }
   IrFanCommand fan_command = this->get_fan_command_from_state();
   IrGeneralCommand general_command = this->get_general_command_from_state();
 
@@ -904,6 +910,10 @@ uint32_t WytClimate::ir_wait_ms_() const {
 
 void WytClimate::do_remote_temp(float temp_c, bool beeper) {
 #ifdef USE_REMOTE_TRANSMITTER
+  if (std::isnan(temp_c)) {
+    ESP_LOGW(TAG, "Ignoring remote temp action without a temperature");
+    return;
+  }
   uint8_t remote_temp = static_cast<uint8_t>(round(temp_c));
   ESP_LOGD(TAG, "Remote temp action called with: %0.1f °C, rounded to: %u °C", temp_c, remote_temp);
   this->transmit_follow_me_(remote_temp, true, beeper);
