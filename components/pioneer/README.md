@@ -72,8 +72,8 @@ All the usual [climate](https://esphome.io/components/climate/) options (`name`,
   so you only need this with more than one.
 - **follow_me_sensor** (*Optional*, [ID](https://esphome.io/guides/configuration-types#config-id)): The room sensor
   you send as Follow Me. While Follow Me is active, the climate entity shows this sensor as its current temperature
-  instead of the unit's own reading. Must be in °C and needs a `remote_transmitter`. See
-  [Follow Me](#follow-me-i-feel).
+  instead of the unit's own reading. The entity shows the sensor's value, but the unit gets it rounded to whole °C.
+  Must be in °C and needs a `remote_transmitter`. See [Follow Me](#follow-me-i-feel).
 - **defrost_status** (*Optional*): A binary sensor that's on while the outdoor unit is defrosting. All options from
   [Binary Sensor](https://esphome.io/components/binary_sensor/).
 - **indoor_fan_speed** (*Optional*): The indoor fan speed the unit reports. All options from
@@ -91,8 +91,9 @@ All the usual [climate](https://esphome.io/components/climate/) options (`name`,
 - **Modes:** off, heat, cool, auto, dry, fan only
 - **Fan modes:** auto, quiet, low, medium, high, plus the custom modes Medium-Low, Medium-High and Turbo
 - **Swing modes:** off, vertical, horizontal, both
-- **Target temperature:** set in whole degrees. A setpoint outside the climate's `visual` minimum and maximum is
-  clamped to fit.
+- **Target temperature:** the unit takes half °C steps, so a setpoint is rounded to the nearest half degree (73°F
+  becomes 23.0°C, 74°F becomes 23.5°C). A setpoint outside the climate's `visual` minimum and maximum is clamped to
+  fit.
 - **Current action:** what the unit reports it's doing (heating, cooling, idle, ...)
 
 ## Follow Me (I Feel)
@@ -104,8 +105,10 @@ the setpoint, and started within a minute of getting one below it.
 
 Things to know:
 
-- **Readings are in whole °C.** `pioneer_wyt.remote_temp` takes °C and rounds to the nearest degree. Convert a
-  Fahrenheit sensor with a filter (see the example below).
+- **Readings are in whole °C.** The unit only takes whole degrees, so it sees the room in 1°C steps (about 1.8°F).
+  `pioneer_wyt.remote_temp` takes °C and rounds to the nearest degree, so a room anywhere from 72.5°F to 74.3°F is
+  sent as 23°C. The factory remote sends whole °C too, and no field for a finer reading has turned up in the
+  protocol. Convert a Fahrenheit sensor with a filter (see the example below).
 - **Keep re-sending.** When updates stop arriving, the unit eventually drops back to its own sensor. The factory remote
   keeps re-sending on its own, so send the reading on an interval even when it hasn't changed. Nobody knows yet how
   long the unit waits before it falls back; every 5 minutes has worked.
