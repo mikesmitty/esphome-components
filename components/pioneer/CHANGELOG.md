@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.5.0](https://github.com/mikesmitty/esphome-components/compare/pioneer-v0.4.2...pioneer-v0.5.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **pioneer:** remove `remote_base` from `external_components` and use ESPHome 2026.11.0 or later for IR. On older ESPHome, pin `@pioneer-v0.4.2`.
+
+### Features
+
+* **pioneer:** show the follow me room sensor as the current temperature ([7ab643f](https://github.com/mikesmitty/esphome-components/commit/7ab643f2f2da4f0e1bdddea869caa64a6b0a2f18))
+* **pioneer:** working IR Follow Me and swing sync on ESPHome 2026.11 ([#20](https://github.com/mikesmitty/esphome-components/issues/20)) ([f089c6d](https://github.com/mikesmitty/esphome-components/commit/f089c6d3d6e4c5943d973fda263bd3b8221dbb5d))
+
+
+### Bug Fixes
+
+* **pioneer:** add synchronous parameter to actions ([b4827f7](https://github.com/mikesmitty/esphome-components/commit/b4827f78f22d67236e4eb70c232c943bb14f5c67))
+* **pioneer:** enable follow_me flag on IR remote temp transmission ([fe765f5](https://github.com/mikesmitty/esphome-components/commit/fe765f564503bc0e6e7068356948f109fdf1d843))
+* **pioneer:** fix startup fan mode initialization ([ba2fe8d](https://github.com/mikesmitty/esphome-components/commit/ba2fe8dbf9c174b52274b7cf07e53a5d7cb4789a))
+* **pioneer:** reliable UART commands and IR Follow Me ordering ([#21](https://github.com/mikesmitty/esphome-components/issues/21)) ([01c1dba](https://github.com/mikesmitty/esphome-components/commit/01c1dba9976a7e0b1ea8b4d8fbdc35f0c533a4f1))
+
 ## [0.4.2](https://github.com/mikesmitty/esphome-components/compare/pioneer-v0.4.1...pioneer-v0.4.2) (2026-06-17)
 
 
