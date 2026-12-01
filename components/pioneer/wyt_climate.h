@@ -386,6 +386,9 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   bool command_pending_{false};
   // Set once the first reply has been read and the climate state initialized from it
   bool have_state_{false};
+  // Whether state_ reflects the unit's current settings: set by each status reply, cleared by each command until
+  // the first reply after it
+  bool state_current_{false};
 
   // The current state of the extra sensors
   bool defrosting_{false};
@@ -401,9 +404,16 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   RemoteTransmitterBase *transmitter_{nullptr};
   // millis() once the gap after the last IR frame has passed and the next one may start
   uint32_t ir_ready_ms_{0};
+  // The latest follow me request, and whether it still needs to go out
+  bool follow_me_pending_{false};
+  uint8_t follow_me_remote_temp_{0};
+  bool follow_me_enabled_{false};
+  bool follow_me_beeper_{false};
 
-  // Transmit the fan and general IR messages the factory remote sends for follow me mode
+  // Queue the fan and general IR messages the factory remote sends for follow me mode
   void transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool beeper);
+  // Send the queued follow me messages once state_ reflects the unit's current settings
+  void send_pending_follow_me_();
   // Send one IR frame and note when the next one may follow
   void transmit_ir_frame_(const remote_base::PioneerWytData &data);
   // How long until the gap after the last IR frame has passed

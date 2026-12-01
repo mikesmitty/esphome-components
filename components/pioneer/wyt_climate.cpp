@@ -79,7 +79,12 @@ void WytClimate::loop() {
       this->awaiting_reply_ = PendingReply::None;
       ESP_LOGV(TAG, "Reply arrived after %u ms", (unsigned) elapsed);
       if (reply == PendingReply::Query) {
-        this->read_state_();
+        if (this->read_state_()) {
+          this->state_current_ = true;
+#ifdef USE_REMOTE_TRANSMITTER
+          this->send_pending_follow_me_();
+#endif
+        }
       } else {
         // The unit answers a command with a status frame too. The next query reads the new state instead.
         this->discard_rx_();
@@ -660,6 +665,17 @@ void WytClimate::write_command_() {
   this->flush();
   this->awaiting_reply_ = PendingReply::Command;
   this->request_sent_ms_ = millis();
+  this->state_current_ = false;
+#ifdef USE_REMOTE_TRANSMITTER
+  // IR frames still waiting to go out were built from the settings this command replaces and would put them back.
+  // Send them again once the unit reports the new settings.
+  bool ir_queued = this->cancel_timeout("ir_fan");
+  ir_queued |= this->cancel_timeout("ir_general");
+  if (ir_queued) {
+    ESP_LOGD(TAG, "Holding IR follow me frames until the unit reports this command's settings");
+    this->follow_me_pending_ = true;
+  }
+#endif
   /*
   Wait N cycles to publish state after sending a command to reduce flip-flopping in the UI
   when changing multiple options in quick succession.
@@ -899,18 +915,30 @@ IrGeneralCommand WytClimate::get_general_command_from_state() {
 }
 
 void WytClimate::transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool beeper) {
-  // The IR frames carry every setting, built from the unit's last reported state. Before the first reply that state
-  // is all zeros, power off included, so sending now would switch the unit off.
-  if (!this->have_state_) {
-    ESP_LOGW(TAG, "Ignoring IR follow me, no state read from the unit yet");
+  // A newer request replaces one still being held
+  this->follow_me_remote_temp_ = remote_temp;
+  this->follow_me_enabled_ = follow_me;
+  this->follow_me_beeper_ = beeper;
+  this->follow_me_pending_ = true;
+  if (!this->state_current_)
+    ESP_LOGD(TAG, "Holding IR follow me until the unit reports its current settings");
+  this->send_pending_follow_me_();
+}
+
+void WytClimate::send_pending_follow_me_() {
+  // The IR frames carry every setting, built from the unit's last reported state. Until the first reply that state
+  // is all zeros, power off included, and after a command it holds the settings the command replaced. Sending then
+  // would switch the unit off or undo the command, so wait for the next reply.
+  if (!this->follow_me_pending_ || !this->state_current_)
     return;
-  }
+  this->follow_me_pending_ = false;
+
   IrFanCommand fan_command = this->get_fan_command_from_state();
   IrGeneralCommand general_command = this->get_general_command_from_state();
 
-  general_command.remote_temp = remote_temp;
-  general_command.follow_me = follow_me;
-  general_command.beeper = this->enable_beeper_ || beeper;
+  general_command.remote_temp = this->follow_me_remote_temp_;
+  general_command.follow_me = this->follow_me_enabled_;
+  general_command.beeper = this->enable_beeper_ || this->follow_me_beeper_;
 
   remote_base::PioneerWytData fan_data(
       std::vector<uint8_t>(fan_command.bytes, fan_command.bytes + WYT_REMOTE_COMMAND_SIZE));
