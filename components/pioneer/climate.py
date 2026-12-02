@@ -6,6 +6,7 @@ from esphome.components import (
     remote_base,
     remote_transmitter,
     sensor,
+    switch,
     uart,
 )
 from esphome.components.remote_base import CONF_TRANSMITTER_ID
@@ -15,7 +16,9 @@ from esphome.const import (
     CONF_DISPLAY,
     CONF_ID,
     CONF_OUTDOOR_TEMPERATURE,
+    CONF_SENSOR,
     CONF_TEMPERATURE,
+    CONF_UPDATE_INTERVAL,
     DEVICE_CLASS_POWER,
     DEVICE_CLASS_TEMPERATURE,
     ENTITY_CATEGORY_DIAGNOSTIC,
@@ -30,7 +33,7 @@ from esphome.core import coroutine
 
 CODEOWNERS = ["@mikesmitty"]
 DEPENDENCIES = ["climate", "uart"]
-AUTO_LOAD = ["binary_sensor", "sensor"]
+AUTO_LOAD = ["binary_sensor", "sensor", "switch"]
 
 CONF_DEFROST_STATUS = "defrost_status"
 CONF_FOLLOW_ME_SENSOR = "follow_me_sensor"
@@ -38,12 +41,60 @@ CONF_INDOOR_FAN_SPEED = "indoor_fan_speed"
 CONF_INDOOR_TEMPERATURE = "indoor_temperature"
 CONF_OUTDOOR_FAN_SPEED = "outdoor_fan_speed"
 CONF_POWER_USAGE = "power_usage"
+CONF_ROOM_COMPENSATION = "room_compensation"
+CONF_KP = "kp"
+CONF_KI = "ki"
+CONF_DEADBAND = "deadband"
+CONF_HEAT_OFFSET = "heat_offset"
+CONF_COOL_OFFSET = "cool_offset"
+CONF_SWITCH = "switch"
+CONF_OFFSET_SENSOR = "offset_sensor"
 ICON_HVAC = "mdi:hvac"
 ICON_SNOWFLAKE_THERMOMETER = "mdi:snowflake-thermometer"
 
 pioneer_wyt_ns = cg.esphome_ns.namespace("pioneer").namespace("wyt")
 WytClimate = pioneer_wyt_ns.class_(
     "WytClimate", climate.Climate, cg.PollingComponent, uart.UARTDevice
+)
+RoomCompensationSwitch = pioneer_wyt_ns.class_(
+    "RoomCompensationSwitch", switch.Switch, cg.Parented.template(WytClimate)
+)
+
+# Regulate on a room sensor by steering the unit's setpoint. While it's on, the climate's target temperature is the
+# room temperature to hold.
+ROOM_COMPENSATION_SCHEMA = cv.Schema(
+    {
+        # The room temperature in °C
+        cv.Required(CONF_SENSOR): cv.use_id(sensor.Sensor),
+        cv.Optional(
+            CONF_UPDATE_INTERVAL, default="5min"
+        ): cv.positive_time_period_milliseconds,
+        # The P term: °C on the unit's setpoint per °C the room is off target
+        cv.Optional(CONF_KP, default=1.0): cv.positive_float,
+        # The I term: °C added to the learned offset per hour, per °C the room is off target
+        cv.Optional(CONF_KI, default=0.24): cv.positive_float,
+        # The offset doesn't learn while the room is this close to the target
+        cv.Optional(CONF_DEADBAND, default=0.15): cv.All(
+            cv.temperature_delta, cv.float_range(min=0)
+        ),
+        # Starting offsets from the room target to the unit's setpoint, until learned ones are saved
+        cv.Optional(CONF_HEAT_OFFSET, default=4.0): cv.temperature_delta,
+        cv.Optional(CONF_COOL_OFFSET, default=2.0): cv.temperature_delta,
+        cv.Optional(CONF_SWITCH): switch.switch_schema(
+            RoomCompensationSwitch,
+            icon="mdi:thermometer-auto",
+            default_restore_mode="RESTORE_DEFAULT_ON",
+            block_inverted=True,
+        ),
+        # A temperature difference, so no device class: Home Assistant would convert it like an absolute temperature
+        cv.Optional(CONF_OFFSET_SENSOR): sensor.sensor_schema(
+            unit_of_measurement=UNIT_CELSIUS,
+            icon="mdi:thermometer-plus",
+            accuracy_decimals=2,
+            state_class=STATE_CLASS_MEASUREMENT,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+    }
 )
 
 
@@ -113,6 +164,7 @@ CONFIG_SCHEMA = cv.All(
             ),
             # Reported as the current temperature while follow me is active. Must be in °C, like remote_temp.
             cv.Optional(CONF_FOLLOW_ME_SENSOR): cv.use_id(sensor.Sensor),
+            cv.Optional(CONF_ROOM_COMPENSATION): ROOM_COMPENSATION_SCHEMA,
         }
     )
     .extend(uart.UART_DEVICE_SCHEMA)
@@ -253,3 +305,23 @@ async def to_code(config):
     if CONF_FOLLOW_ME_SENSOR in config:
         sens = await cg.get_variable(config[CONF_FOLLOW_ME_SENSOR])
         cg.add(var.set_follow_me_sensor(sens))
+    if CONF_ROOM_COMPENSATION in config:
+        conf = config[CONF_ROOM_COMPENSATION]
+        sens = await cg.get_variable(conf[CONF_SENSOR])
+        cg.add(var.set_room_compensation_sensor(sens))
+        cg.add(var.set_room_compensation_update_interval(conf[CONF_UPDATE_INTERVAL]))
+        cg.add(var.set_room_compensation_kp(conf[CONF_KP]))
+        cg.add(var.set_room_compensation_ki(conf[CONF_KI]))
+        cg.add(var.set_room_compensation_deadband(conf[CONF_DEADBAND]))
+        cg.add(
+            var.set_room_compensation_initial_offsets(
+                conf[CONF_HEAT_OFFSET], conf[CONF_COOL_OFFSET]
+            )
+        )
+        if CONF_SWITCH in conf:
+            sw = await switch.new_switch(conf[CONF_SWITCH])
+            await cg.register_parented(sw, var)
+            cg.add(var.set_room_compensation_switch(sw))
+        if CONF_OFFSET_SENSOR in conf:
+            sens = await sensor.new_sensor(conf[CONF_OFFSET_SENSOR])
+            cg.add(var.set_room_compensation_offset_sensor(sens))

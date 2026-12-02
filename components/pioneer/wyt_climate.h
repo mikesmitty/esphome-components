@@ -7,6 +7,8 @@
 #include "esphome/components/climate/climate.h"
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/sensor/sensor.h"
+#include "esphome/components/switch/switch.h"
+#include "esphome/core/preferences.h"
 
 #ifdef USE_REMOTE_TRANSMITTER
 #include "wyt_remote.h"
@@ -35,6 +37,22 @@ static const uint32_t WYT_REPLY_TIMEOUT_MS = 1000;
 // command, since a setpoint change over UART took the unit out of follow me each time it was tried, and
 // follow_me_sensor is reported as the current temperature.
 static const uint32_t WYT_FOLLOW_ME_MAX_AGE_MS = 10 * 60 * 1000;
+// Room compensation: the setpoint range the unit takes, the furthest the offset may go either way, how far past the
+// halfway point between two half degrees the computed setpoint has to get before an update moves the unit to the
+// other one, and how old a room reading can be and still be used
+static const float WYT_SETPOINT_MIN_C = 16.0f;
+static const float WYT_SETPOINT_MAX_C = 31.0f;
+static const float WYT_ROOM_OFFSET_LIMIT_C = 8.0f;
+static const float WYT_ROOM_SETPOINT_HYSTERESIS_C = 0.1f;
+static const uint32_t WYT_ROOM_TEMP_MAX_AGE_MS = 20 * 60 * 1000;
+// Mixed into the climate's preference hash for the room compensation preferences
+static const uint32_t WYT_ROOM_PREF_KEY = 0x524F4F4D;
+
+// The learned room compensation offsets, as saved
+struct RoomOffsets {
+  float heat;
+  float cool;
+};
 
 // Which request the unit is still answering
 enum class PendingReply : uint8_t {
@@ -326,6 +344,22 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   void set_transmitter(remote_base::RemoteTransmitterBase *transmitter) { this->transmitter_ = transmitter; }
 #endif
 
+  // Room compensation: regulate on a room sensor by steering the unit's setpoint, see the README
+  void set_room_compensation_sensor(sensor::Sensor *sensor) { this->room_sensor_ = sensor; }
+  void set_room_compensation_update_interval(uint32_t interval_ms) { this->room_update_interval_ms_ = interval_ms; }
+  void set_room_compensation_kp(float kp) { this->room_kp_ = kp; }
+  // Per hour
+  void set_room_compensation_ki(float ki) { this->room_ki_ = ki; }
+  void set_room_compensation_deadband(float deadband) { this->room_deadband_ = deadband; }
+  void set_room_compensation_initial_offsets(float heat, float cool) {
+    this->heat_offset_ = heat;
+    this->cool_offset_ = cool;
+  }
+  void set_room_compensation_switch(switch_::Switch *sw) { this->room_switch_ = sw; }
+  void set_room_compensation_offset_sensor(sensor::Sensor *sensor) { this->room_offset_sensor_ = sensor; }
+  // Turn room compensation on or off. Called by its switch.
+  void set_room_compensation_enabled(bool enabled);
+
   // Send commands based on updated climate settings
   void refresh();
   void validate_target_temperature();
@@ -439,8 +473,59 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
 
   // Whether the last follow me request turned it on and is recent enough to still count, see WYT_FOLLOW_ME_MAX_AGE_MS
   bool follow_me_active_() const;
-  // The temperature to report: follow_me_sensor while follow me is active, otherwise the unit's own reading
+  // The temperature to report: the room sensor while room compensation is on, follow_me_sensor while follow me is
+  // active, otherwise the unit's own reading
   float get_current_temperature_();
+
+  // Room compensation, a PI controller. While it's on, the climate's target temperature is the room temperature to
+  // hold. The unit is set to that, plus a learned offset for the mode (the I term), plus kp times how far the room is
+  // off target (the P term). The P term pushes harder the further off the room is and goes to zero once it's there.
+  // Every update the offset moves by ki times how far the room is off target, unless that's within the deadband, so it
+  // learns how much warmer than the room the unit's sensor reads. Only heat and cool are compensated; in other modes
+  // the unit keeps its setpoint.
+  sensor::Sensor *room_sensor_{nullptr};
+  switch_::Switch *room_switch_{nullptr};
+  sensor::Sensor *room_offset_sensor_{nullptr};
+  uint32_t room_update_interval_ms_{5 * 60 * 1000};
+  float room_kp_{1.0f};
+  // °C added to the offset per hour, per °C the room is off target
+  float room_ki_{0.24f};
+  float room_deadband_{0.15f};
+  bool room_enabled_{true};
+  // The room temperature to hold in °C. NAN until set, or until the first state read derives it from the unit's
+  // setpoint.
+  float room_target_{NAN};
+  // How far above the room target to set the unit, per mode, in °C. Start from the configured values.
+  float heat_offset_{4.0f};
+  float cool_offset_{2.0f};
+  // When the room sensor last reported
+  uint32_t room_temp_updated_ms_{0};
+  ESPPreferenceObject room_target_pref_;
+  ESPPreferenceObject room_offsets_pref_;
+
+  bool room_compensation_active_() const { return this->room_sensor_ != nullptr && this->room_enabled_; }
+  // Load the saved target and offsets, restore the switch, and start the updates
+  void setup_room_compensation_();
+  // The room sensor's reading, or NAN if it has none or it's older than WYT_ROOM_TEMP_MAX_AGE_MS
+  float room_temperature_() const;
+  // The offset for the given mode, or nullptr for a mode that isn't compensated
+  float *room_offset_for_(climate::ClimateMode mode);
+  // Keep the offset within WYT_ROOM_OFFSET_LIMIT_C and within what keeps the setpoint in the unit's range, so it can't
+  // wind up while the setpoint sits at a limit
+  void clamp_room_offset_(float &offset) const;
+  // The setpoint to give the unit in the given mode, or nothing if compensation leaves the setpoint alone. With hold,
+  // the unit's current setpoint is kept until the computed one is WYT_ROOM_SETPOINT_HYSTERESIS_C past the halfway
+  // point to the next half degree, so small swings in the room reading can't flip it back and forth every update.
+  optional<float> compensated_setpoint_(climate::ClimateMode mode, bool hold = false);
+  // With no saved target, start from the room temperature the unit's current setpoint already aims at
+  void ensure_room_target_();
+  // Learn from the room temperature and send the unit a new setpoint if it changed. Runs every update interval.
+  void room_compensation_update_();
+  // Send the compensated setpoint if it moved far enough from the unit's current one, see compensated_setpoint_()
+  void apply_compensated_setpoint_();
+  void publish_room_offset_();
+  void save_room_target_();
+  void save_room_offsets_();
 
   // Override control to change settings of the climate device.
   void control(const climate::ClimateCall &call) override;
@@ -460,8 +545,8 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   // Switch the climate device to the given climate swing mode.
   void switch_to_swing_mode_(climate::ClimateSwingMode swing_mode);
 
-  // Check if the temperature change trigger should be called.
-  void switch_to_setpoint_temperature_();
+  // Set the setpoint in the command, unless the unit is already at it
+  void switch_to_setpoint_temperature_(float temp_c);
   void set_temperature_(SetCommand &command, const float temp_c);
 
   // Read and throw away everything in the RX buffer, returning how many bytes that was
@@ -514,6 +599,12 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   // state will attempt to be restored if possible
   thermostat::OnBootRestoreFrom on_boot_restore_from_{thermostat::OnBootRestoreFrom::MEMORY};
   */
+};
+
+// Turns room compensation on and off from Home Assistant
+class RoomCompensationSwitch : public switch_::Switch, public Parented<WytClimate> {
+ protected:
+  void write_state(bool state) override { this->parent_->set_room_compensation_enabled(state); }
 };
 
 }  // namespace wyt
