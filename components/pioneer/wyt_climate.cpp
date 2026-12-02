@@ -821,15 +821,21 @@ float WytClimate::get_setpoint() {
 }
 
 /*
-Calibration points:
-Reading, App Temp, Converted, Rounding Range, Calculated Result
-0x69: 105, 72F, 22.22C, 21.94 < x < 22.49, 22.0
-0x6b: 107, 73F, 22.78C, 22.50 < x < 23.05, 22.8
-0x6e: 110, 75F, 23.89C, 23.61 < x < 24.16, 24.0
-0x70: 112, 77F, 25.00C, 24.72 < x < 25.27, 24.8
-0x73: 115, 79F, 26.11C, 25.83 < x < 26.38, 26.0
+Byte 17 holds (°C + 20) / 0.4, which is 2.5 counts per degree. The unit only ever reports whole °C, so odd degrees
+come out at a half count. Byte 17 holds the whole part, and byte 18 bit 3 is set for the half. Decoding byte 17 alone
+reads odd degrees 0.2°C low (25°C showed as 24.8). Calibration points from the app, all whole °C:
+Byte 17, App, °C, Byte 18 bit 3
+0x69: 105, 72F, 22, 0
+0x6b: 107, 73F, 23, 1
+0x6e: 110, 75F, 24, 0
+0x70: 112, 77F, 25, 1
+0x73: 115, 79F, 26, 0
 */
-float WytClimate::get_temperature() { return this->state_.indoor_temp_base * 0.4 - 20; }
+float WytClimate::get_temperature() {
+  // In half counts, so whole degrees divide out exactly: (2 * 112 + 1 - 100) / 5 = 25
+  int half_counts = 2 * this->state_.indoor_temp_base + (this->state_.indoor_temp_half ? 1 : 0);
+  return (half_counts - 100) / 5.0f;
+}
 
 void WytClimate::set_temperature_(SetCommand &command, const float temp_c) {
   // Double before rounding because 77F/24.94°C * 2 = 49.88, which is cast to 49, adding extra setpoint bumps
