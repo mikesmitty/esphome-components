@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.6.0](https://github.com/mikesmitty/esphome-components/compare/pioneer-v0.5.0...pioneer-v0.6.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **pioneer:** transmitter_id, follow_me_sensor, pioneer_wyt.remote_temp and pioneer_wyt.follow_me_off are gone. Use room_compensation to regulate on a room sensor, or pin pioneer-v0.5.0 to keep Follow Me.
+
+### Features
+
+* **pioneer:** add room_compensation to regulate on a room sensor ([6381539](https://github.com/mikesmitty/esphome-components/commit/63815399ef150d0eefc4bfd13fa17f97b398475b))
+* **pioneer:** remove IR Follow Me ([7e7e771](https://github.com/mikesmitty/esphome-components/commit/7e7e77190435c33c7a85faede08f9627bab00721))
+
+
+### Bug Fixes
+
+* **pioneer:** read odd indoor temperatures from byte 18 bit 3 ([ce18369](https://github.com/mikesmitty/esphome-components/commit/ce183697a5e8d94d9e4e09f0f93b4356a141823f))
+
 ## [0.5.0](https://github.com/mikesmitty/esphome-components/compare/pioneer-v0.4.2...pioneer-v0.5.0) (2026-12-01)
 
 
