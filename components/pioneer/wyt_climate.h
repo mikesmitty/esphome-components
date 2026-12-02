@@ -10,12 +10,6 @@
 #include "esphome/components/switch/switch.h"
 #include "esphome/core/preferences.h"
 
-#ifdef USE_REMOTE_TRANSMITTER
-#include "wyt_remote.h"
-#include "esphome/components/remote_base/remote_base.h"
-#include "esphome/components/remote_base/pioneer_wyt_protocol.h"
-#endif
-
 namespace esphome {
 namespace pioneer {
 namespace wyt {
@@ -28,15 +22,9 @@ static const uint8_t WYT_QUERY_RESPONSE_SIZE = 61;
 static const uint8_t WYT_STATE_COMMAND_SIZE = 35;
 // Consecutive polls where the unit disagrees with the commanded settings before local state is resynced from the unit
 static const uint8_t WYT_RESYNC_MISMATCH_POLLS = 2;
-// Silence between IR frames, as the factory remote leaves; the unit rejects frames that run together
-static const uint32_t WYT_IR_FRAME_GAP_MS = 70;
 // How long to wait for the unit to answer a query or command before giving up on the reply. It normally starts
 // answering ~200 ms after the request.
 static const uint32_t WYT_REPLY_TIMEOUT_MS = 1000;
-// Follow me counts as active until the last reading is this old. While it is, the reading is sent again after any
-// command, since a setpoint change over UART took the unit out of follow me each time it was tried, and
-// follow_me_sensor is reported as the current temperature.
-static const uint32_t WYT_FOLLOW_ME_MAX_AGE_MS = 10 * 60 * 1000;
 // Room compensation: the setpoint range the unit takes, the furthest the offset may go either way, how far past the
 // halfway point between two half degrees the computed setpoint has to get before an update moves the unit to the
 // other one, and how old a room reading can be and still be used
@@ -339,10 +327,6 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   void set_outdoor_temperature_sensor(sensor::Sensor *sensor) { this->outdoor_sensor_ = sensor; }
   void set_power_sensor(sensor::Sensor *sensor) { this->power_sensor_ = sensor; }
   void set_indoor_temperature_sensor(sensor::Sensor *sensor) { this->indoor_sensor_ = sensor; }
-  void set_follow_me_sensor(sensor::Sensor *sensor) { this->follow_me_sensor_ = sensor; }
-#ifdef USE_REMOTE_TRANSMITTER
-  void set_transmitter(remote_base::RemoteTransmitterBase *transmitter) { this->transmitter_ = transmitter; }
-#endif
 
   // Room compensation: regulate on a room sensor by steering the unit's setpoint, see the README
   void set_room_compensation_sensor(sensor::Sensor *sensor) { this->room_sensor_ = sensor; }
@@ -383,8 +367,6 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   /* ### ACTIONS ### */
   /* ############### */
 
-  void do_remote_temp(float temp_c, bool beeper = false);
-  void do_follow_me_off(bool beeper = false);
   void do_display_toggle() {
     this->set_display(!this->enable_display_);
     this->refresh();
@@ -397,14 +379,6 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
     this->set_beeper(false);
     this->refresh();
   }
-
-#ifdef USE_REMOTE_TRANSMITTER
-  // Get an IR command to override the internal temperature sensor with a remote sensor reading that better represents
-  // the room temperature. Referred to in the manual as "I Feel" or "Follow Me" mode.
-  // This command is generated based on the current state to avoid inadvertent settings changes.
-  IrFanCommand get_fan_command_from_state();
-  IrGeneralCommand get_general_command_from_state();
-#endif
 
   void set_beeper(bool enable_beeper) { this->enable_beeper_ = enable_beeper; }
   void set_display(bool enable_display) { this->enable_display_ = enable_display; }
@@ -429,9 +403,6 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   bool command_pending_{false};
   // Set once the first reply has been read and the climate state initialized from it
   bool have_state_{false};
-  // Whether state_ reflects the unit's current settings: set by each status reply, cleared by each command until
-  // the first reply after it
-  bool state_current_{false};
 
   // The current state of the extra sensors
   float indoor_temperature_{NAN};
@@ -444,37 +415,13 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   // The new command to send to the WYT MCU
   SetCommand command;
 
-#ifdef USE_REMOTE_TRANSMITTER
-  RemoteTransmitterBase *transmitter_{nullptr};
-  // millis() once the gap after the last IR frame has passed and the next one may start
-  uint32_t ir_ready_ms_{0};
-  // The latest follow me request, when it was made, and whether it still needs to go out
-  bool follow_me_pending_{false};
-  uint8_t follow_me_remote_temp_{0};
-  bool follow_me_enabled_{false};
-  bool follow_me_beeper_{false};
-  uint32_t follow_me_requested_ms_{0};
-
-  // Queue the fan and general IR messages the factory remote sends for follow me mode
-  void transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool beeper);
-  // Send the queued follow me messages once state_ reflects the unit's current settings
-  void send_pending_follow_me_();
-  // Send one IR frame and note when the next one may follow
-  void transmit_ir_frame_(const remote_base::PioneerWytData &data);
-  // How long until the gap after the last IR frame has passed
-  uint32_t ir_wait_ms_() const;
-#endif
-
   // Update the property if it has changed from previous and set the flag to true
   template<typename T> void update_property_(T &property, const T &value, bool &flag);
 
   // Update the ancillary sensors
   void update_sensors_();
 
-  // Whether the last follow me request turned it on and is recent enough to still count, see WYT_FOLLOW_ME_MAX_AGE_MS
-  bool follow_me_active_() const;
-  // The temperature to report: the room sensor while room compensation is on, follow_me_sensor while follow me is
-  // active, otherwise the unit's own reading
+  // The temperature to report: the room sensor while room compensation is on, otherwise the unit's own reading
   float get_current_temperature_();
 
   // Room compensation, a PI controller. While it's on, the climate's target temperature is the room temperature to
@@ -581,8 +528,6 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   sensor::Sensor *outdoor_sensor_{nullptr};
   sensor::Sensor *power_sensor_{nullptr};
   sensor::Sensor *indoor_sensor_{nullptr};
-  // The room sensor the follow me readings come from, in °C
-  sensor::Sensor *follow_me_sensor_{nullptr};
 
   /* FIXME: Implement or cleanup
   // The set of standard preset configurations this thermostat supports (Eg. AWAY, ECO, etc)

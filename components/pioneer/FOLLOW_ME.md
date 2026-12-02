@@ -4,6 +4,9 @@ These are notes from testing Follow Me on a Diamante Ultra in heat mode, from 20
 ESPHome 2026.11.1 with pioneer-v0.5.0. Readings went out over IR with `pioneer_wyt.remote_temp`, and the unit's status
 was read over UART every 2 s. [How the tests were run](#how-the-tests-were-run) covers the method.
 
+Because of these results, Follow Me support was removed from the component. pioneer-v0.5.0 is the last version that can
+send it.
+
 ## Summary
 
 - **Byte 17 of the status reply is the indoor temperature in whole °C.** Each degree is 2.5 counts, so odd degrees land
@@ -94,7 +97,7 @@ An earlier version of the README said the factory remote's Follow Me also seemed
 ## Other findings
 
 - **Serial setpoint changes end Follow Me.** Byte 17 drops back at the first poll after the command (2026-11-30 23:07
-  and 23:13). The component sends the last reading again after each command.
+  and 23:13). pioneer-v0.5.0 sends the last reading again after each command.
 - **The unit beeps only for a frame that changes something.** A Follow Me frame with the beeper on beeped when it turned
   Follow Me on from off. The same reading sent while Follow Me was already on, with the same value, didn't beep.
 - **A Follow Me frame sometimes switches the fan to auto.** This was seen twice, both times right after a Follow Me off
@@ -117,7 +120,8 @@ An earlier version of the README said the factory remote's Follow Me also seemed
 The component logs every status byte that changes at INFO (`State changed at 17: 0x70 -> 0x75`) and the full reply after
 it. The byte 17 and 18 values above come from those lines.
 
-Readings were sent through a temporary API action, so the tests didn't depend on Home Assistant's room sensor:
+Readings were sent with pioneer-v0.5.0's `pioneer_wyt.remote_temp` and `pioneer_wyt.follow_me_off` actions, through a
+temporary API action, so the tests didn't depend on Home Assistant's room sensor:
 
 ```yaml
 api:
@@ -139,6 +143,6 @@ api:
 ```
 
 A script called those actions with [aioesphomeapi](https://github.com/esphome/aioesphomeapi), watched the climate
-entity's action and the logs, and kept the "Follow Me Sync" interval switched off so it couldn't send the real room
-reading mid-test. Some tests instead fed a fake room temperature to the ESP only, using aioesphomeapi's
+entity's action and the logs, and kept the config's own Follow Me interval switched off so it couldn't send the real
+room reading mid-test. Some tests instead fed a fake room temperature to the ESP only, using aioesphomeapi's
 `send_home_assistant_state`.
