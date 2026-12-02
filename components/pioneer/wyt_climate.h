@@ -248,10 +248,13 @@ typedef union {
     uint8_t timer_minutes_remaining;
     // 13..16
     uint8_t unknown9[4];
-    // 17
+    // 17 Indoor temperature in 0.4°C counts, offset by 50. The unit reports whole °C, so odd degrees land on a half
+    // count, which goes in indoor_temp_half
     uint8_t indoor_temp_base;
     // 18
-    uint8_t unknown10;
+    uint8_t unknown10 : 3;
+    bool indoor_temp_half : 1;
+    uint8_t unknown10b : 4;
     // 19
     SleepMode sleep : 2;
     uint8_t unknown11 : 5;
