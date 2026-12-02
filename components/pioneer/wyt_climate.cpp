@@ -1,8 +1,3 @@
-#ifdef USE_REMOTE_TRANSMITTER
-#include "wyt_remote.h"
-#include "esphome/components/remote_base/pioneer_wyt_protocol.h"
-#endif
-
 #include "wyt_climate.h"
 #include "esphome/core/log.h"
 #include "esphome/core/version.h"
@@ -90,12 +85,7 @@ void WytClimate::loop() {
       this->awaiting_reply_ = PendingReply::None;
       ESP_LOGV(TAG, "Reply arrived after %u ms", (unsigned) elapsed);
       if (reply == PendingReply::Query) {
-        if (this->read_state_()) {
-          this->state_current_ = true;
-#ifdef USE_REMOTE_TRANSMITTER
-          this->send_pending_follow_me_();
-#endif
-        }
+        this->read_state_();
       } else {
         // The unit answers a command with a status frame too. The next query reads the new state instead.
         this->discard_rx_();
@@ -303,25 +293,12 @@ void WytClimate::update_sensors_() {
   }
 }
 
-bool WytClimate::follow_me_active_() const {
-#ifdef USE_REMOTE_TRANSMITTER
-  return this->follow_me_enabled_ && millis() - this->follow_me_requested_ms_ < WYT_FOLLOW_ME_MAX_AGE_MS;
-#else
-  return false;
-#endif
-}
-
 float WytClimate::get_current_temperature_() {
   if (this->room_compensation_active_()) {
     float room = this->room_temperature_();
     if (!std::isnan(room))
       return room;
   }
-  // While follow me is active, report the room sensor the readings come from. In testing the unit gave those readings
-  // little weight (see Follow Me in the README), so this shows what was sent, not what the unit regulates on
-  if (this->follow_me_sensor_ != nullptr && this->follow_me_active_() && this->follow_me_sensor_->has_state() &&
-      !std::isnan(this->follow_me_sensor_->state))
-    return this->follow_me_sensor_->state;
   return this->get_temperature();
 }
 
@@ -898,19 +875,6 @@ void WytClimate::write_command_() {
   this->flush();
   this->awaiting_reply_ = PendingReply::Command;
   this->request_sent_ms_ = millis();
-  this->state_current_ = false;
-#ifdef USE_REMOTE_TRANSMITTER
-  // IR frames still waiting to go out were built from the settings this command replaces and would put them back.
-  // A command also appears to take the unit out of follow me, so put that back too if the unit stays on and the
-  // reading is recent. Either goes out once the unit reports the new settings.
-  bool ir_queued = this->cancel_timeout("ir_fan");
-  ir_queued |= this->cancel_timeout("ir_general");
-  bool reassert = this->follow_me_active_() && this->mode != climate::CLIMATE_MODE_OFF;
-  if (ir_queued || reassert) {
-    ESP_LOGD(TAG, "Sending IR follow me again once the unit reports this command's settings");
-    this->follow_me_pending_ = true;
-  }
-#endif
   /*
   Wait N cycles to publish state after sending a command to reduce flip-flopping in the UI
   when changing multiple options in quick succession.
@@ -1057,191 +1021,6 @@ void WytClimate::set_temperature_(SetCommand &command, const float temp_c) {
   bool temp_half = temp_double % 2;
   command.setpoint_whole = 0x6f - temp_whole;
   command.setpoint_half_digit = temp_half;
-}
-
-#ifdef USE_REMOTE_TRANSMITTER
-IrFanCommand WytClimate::get_fan_command_from_state() {
-  IrFanCommand command = {IrHeader{
-      WYT_REMOTE_HEADER_MAGIC[0],
-      WYT_REMOTE_HEADER_MAGIC[1],
-      WYT_REMOTE_HEADER_MAGIC[2],
-      uint8_t(IrCommandType::Fan),
-  }};
-
-  switch (this->state_.fan_speed) {
-    case FanSpeed::Low:
-      command.fan_speed = IrFanSpeed::Low;
-      break;
-    case FanSpeed::MediumLow:
-      command.fan_speed = IrFanSpeed::MediumLow;
-      break;
-    case FanSpeed::Medium:
-      command.fan_speed = IrFanSpeed::Medium;
-      break;
-    case FanSpeed::MediumHigh:
-      command.fan_speed = IrFanSpeed::MediumHigh;
-      break;
-    case FanSpeed::High:
-      command.fan_speed = IrFanSpeed::High;
-      break;
-    case FanSpeed::Auto:
-    default:
-      command.fan_speed = IrFanSpeed::Auto;
-  }
-  command.unknown2 = 1;
-  command.mute = this->state_.mute;  // AKA silent mode
-  command.swing = (this->state_.horizontal_flow ? WYT_IR_FAN_SWING_HORIZONTAL : 0) |
-                  (this->state_.vertical_flow ? WYT_IR_FAN_SWING_VERTICAL : 0);
-  // Byte 8 is 0xC0 in every FAN message captured from the factory remote, regardless of the other settings in the
-  // message. The unit silently ignores the whole transmission without it.
-  command.unknown5 = 0xC0;
-  return command;
-}
-
-IrGeneralCommand WytClimate::get_general_command_from_state() {
-  IrGeneralCommand command = {IrHeader{
-      WYT_REMOTE_HEADER_MAGIC[0],
-      WYT_REMOTE_HEADER_MAGIC[1],
-      WYT_REMOTE_HEADER_MAGIC[2],
-      uint8_t(IrCommandType::General),
-  }};
-
-  command.power = this->state_.power;
-  command.timer = this->state_.timer_enabled;
-  command.beeper = this->enable_beeper_;
-  command.disable_display = !this->enable_display_;
-  command.eco = this->state_.eco;
-
-  // Every setting comes from what the unit last reported, so a follow me frame never changes anything else. Taking
-  // the mode and setpoint from Home Assistant instead could send a setting the unit never applied, or a setpoint
-  // whose whole and half degrees came from different sides.
-  climate::ClimateMode mode = this->get_mode();
-  switch (mode) {
-    case climate::CLIMATE_MODE_COOL:
-      command.mode = IrMode::Cool;
-      break;
-    case climate::CLIMATE_MODE_DRY:
-      command.mode = IrMode::Dry;
-      break;
-    case climate::CLIMATE_MODE_FAN_ONLY:
-      command.mode = IrMode::Fan;
-      break;
-    case climate::CLIMATE_MODE_HEAT:
-      command.mode = IrMode::Heat;
-      break;
-    case climate::CLIMATE_MODE_AUTO:
-    default:
-      command.mode = IrMode::Auto;
-  }
-
-  command.health = this->state_.health;
-  command.turbo = this->state_.turbo;
-  if (this->state_.turbo)
-    command.aux_mode = IrAuxMode::Turbo;
-  else if (this->state_.sleep != SleepMode::Off)
-    command.aux_mode = IrAuxMode::Sleep;
-  else if (mode == climate::CLIMATE_MODE_DRY)
-    command.aux_mode = IrAuxMode::Dry;
-
-  if (this->state_.up_down_flow == UpDownFlow::UpDownFlow)
-    command.up_down_flow = IrUpDownFlow::UpDownFlow;
-  // The factory remote sends Off (0x10) rather than 0x00 when horizontal swing is off
-  command.left_right_flow = this->state_.left_right_flow == LeftRightFlow::LeftRightFlow
-                                ? IrLeftRightFlow::LeftRightFlow
-                                : IrLeftRightFlow::Off;
-
-  command.setpoint_whole_number = 31 - static_cast<uint8_t>(this->get_setpoint());
-  command.setpoint_half_digit = this->state_.setpoint_half_digit;
-  return command;
-}
-
-void WytClimate::transmit_follow_me_(uint8_t remote_temp, bool follow_me, bool beeper) {
-  // A newer request replaces one still being held
-  this->follow_me_remote_temp_ = remote_temp;
-  this->follow_me_enabled_ = follow_me;
-  this->follow_me_beeper_ = beeper;
-  this->follow_me_requested_ms_ = millis();
-  this->follow_me_pending_ = true;
-  if (!this->state_current_)
-    ESP_LOGD(TAG, "Holding IR follow me until the unit reports its current settings");
-  this->send_pending_follow_me_();
-}
-
-void WytClimate::send_pending_follow_me_() {
-  // The IR frames carry every setting, built from the unit's last reported state. Until the first reply that state
-  // is all zeros, power off included, and after a command it holds the settings the command replaced. Sending then
-  // would switch the unit off or undo the command, so wait for the next reply.
-  if (!this->follow_me_pending_ || !this->state_current_)
-    return;
-  this->follow_me_pending_ = false;
-
-  IrFanCommand fan_command = this->get_fan_command_from_state();
-  IrGeneralCommand general_command = this->get_general_command_from_state();
-
-  general_command.remote_temp = this->follow_me_remote_temp_;
-  general_command.follow_me = this->follow_me_enabled_;
-  general_command.beeper = this->enable_beeper_ || this->follow_me_beeper_;
-
-  remote_base::PioneerWytData fan_data(
-      std::vector<uint8_t>(fan_command.bytes, fan_command.bytes + WYT_REMOTE_COMMAND_SIZE));
-  remote_base::PioneerWytData general_data(
-      std::vector<uint8_t>(general_command.bytes, general_command.bytes + WYT_REMOTE_COMMAND_SIZE));
-  // encode() sends the bytes as given, so fill in the checksum first or the unit drops the frame
-  fan_data.finalize();
-  general_data.finalize();
-
-  // The fan frame always goes first, then the general frame after a gap. The timeouts are named, so a newer call
-  // replaces a sequence that hasn't finished going out instead of interleaving with it
-  this->cancel_timeout("ir_general");
-  this->set_timeout("ir_fan", this->ir_wait_ms_(), [this, fan_data, general_data]() {
-    this->transmit_ir_frame_(fan_data);
-    this->set_timeout("ir_general", this->ir_wait_ms_(),
-                      [this, general_data]() { this->transmit_ir_frame_(general_data); });
-  });
-}
-
-void WytClimate::transmit_ir_frame_(const remote_base::PioneerWytData &data) {
-  auto transmit = this->transmitter_->transmit();
-  remote_base::PioneerWytProtocol().encode(transmit.get_data(), data);
-  uint32_t frame_us = 0;
-  for (int32_t duration : transmit.get_data()->get_data())
-    frame_us += std::abs(duration);
-
-  // perform() returns once the frame is out in blocking mode but right away in non-blocking mode (the ESP32
-  // default), so time the gap from the start of the frame rather than from when perform() returns
-  uint32_t start = millis();
-  transmit.perform();
-  this->ir_ready_ms_ = start + (frame_us + 999) / 1000 + WYT_IR_FRAME_GAP_MS;
-}
-
-uint32_t WytClimate::ir_wait_ms_() const {
-  int32_t wait = static_cast<int32_t>(this->ir_ready_ms_ - millis());
-  return wait > 0 ? static_cast<uint32_t>(wait) : 0;
-}
-#endif
-
-void WytClimate::do_remote_temp(float temp_c, bool beeper) {
-#ifdef USE_REMOTE_TRANSMITTER
-  if (std::isnan(temp_c)) {
-    ESP_LOGW(TAG, "Ignoring remote temp action without a temperature");
-    return;
-  }
-  uint8_t remote_temp = static_cast<uint8_t>(round(temp_c));
-  ESP_LOGD(TAG, "Remote temp action called with: %0.1f °C, rounded to: %u °C", temp_c, remote_temp);
-  this->transmit_follow_me_(remote_temp, true, beeper);
-#else
-  ESP_LOGW(TAG, "Action needs remote_transmitter component");
-#endif
-}
-
-void WytClimate::do_follow_me_off(bool beeper) {
-#ifdef USE_REMOTE_TRANSMITTER
-  // The factory remote leaves follow me mode with the follow_me flag cleared and a remote temp of 0
-  ESP_LOGD(TAG, "Follow me off action called");
-  this->transmit_follow_me_(0, false, beeper);
-#else
-  ESP_LOGW(TAG, "Action needs remote_transmitter component");
-#endif
 }
 
 }  // namespace wyt

@@ -3,13 +3,10 @@ import esphome.codegen as cg
 from esphome.components import (
     binary_sensor,
     climate,
-    remote_base,
-    remote_transmitter,
     sensor,
     switch,
     uart,
 )
-from esphome.components.remote_base import CONF_TRANSMITTER_ID
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_BEEPER,
@@ -17,7 +14,6 @@ from esphome.const import (
     CONF_ID,
     CONF_OUTDOOR_TEMPERATURE,
     CONF_SENSOR,
-    CONF_TEMPERATURE,
     CONF_UPDATE_INTERVAL,
     DEVICE_CLASS_POWER,
     DEVICE_CLASS_TEMPERATURE,
@@ -36,7 +32,6 @@ DEPENDENCIES = ["climate", "uart"]
 AUTO_LOAD = ["binary_sensor", "sensor", "switch"]
 
 CONF_DEFROST_STATUS = "defrost_status"
-CONF_FOLLOW_ME_SENSOR = "follow_me_sensor"
 CONF_INDOOR_FAN_SPEED = "indoor_fan_speed"
 CONF_INDOOR_TEMPERATURE = "indoor_temperature"
 CONF_OUTDOOR_FAN_SPEED = "outdoor_fan_speed"
@@ -49,6 +44,13 @@ CONF_HEAT_OFFSET = "heat_offset"
 CONF_COOL_OFFSET = "cool_offset"
 CONF_SWITCH = "switch"
 CONF_OFFSET_SENSOR = "offset_sensor"
+# Removed with IR Follow Me
+CONF_FOLLOW_ME_SENSOR = "follow_me_sensor"
+CONF_TRANSMITTER_ID = "transmitter_id"
+FOLLOW_ME_REMOVED = (
+    "Follow Me was removed because the unit barely weights the readings it's sent (see FOLLOW_ME.md). "
+    "Use room_compensation to regulate on a room sensor, or pin pioneer-v0.5.0 to keep Follow Me."
+)
 ICON_HVAC = "mdi:hvac"
 ICON_SNOWFLAKE_THERMOMETER = "mdi:snowflake-thermometer"
 
@@ -98,31 +100,14 @@ ROOM_COMPENSATION_SCHEMA = cv.Schema(
 )
 
 
-def _validate_ir_esphome_version(config):
-    # The pioneer_wyt IR protocol is built into ESPHome since 2026.11.0 and this repo no longer ships its own copy
-    if CONF_TRANSMITTER_ID in config:
-        cv.require_esphome_version(2026, 11, 0)(config)
-    return config
-
-
-def _validate_follow_me_sensor(config):
-    # Follow me is sent over IR, so without a transmitter it never becomes active and the sensor would never be used
-    if CONF_FOLLOW_ME_SENSOR in config and CONF_TRANSMITTER_ID not in config:
-        raise cv.Invalid(
-            f"{CONF_FOLLOW_ME_SENSOR} needs a remote_transmitter to send follow me"
-        )
-    return config
-
-
-CONFIG_SCHEMA = cv.All(
+CONFIG_SCHEMA = (
     climate.climate_schema(WytClimate)
     .extend(
         {
             cv.Optional(CONF_BEEPER, default=False): cv.boolean,
             cv.Optional(CONF_DISPLAY, default=True): cv.boolean,
-            cv.OnlyWith(CONF_TRANSMITTER_ID, "remote_transmitter"): cv.use_id(
-                remote_transmitter.RemoteTransmitterComponent
-            ),
+            cv.Optional(CONF_TRANSMITTER_ID): cv.invalid(FOLLOW_ME_REMOVED),
+            cv.Optional(CONF_FOLLOW_ME_SENSOR): cv.invalid(FOLLOW_ME_REMOVED),
             cv.Optional(CONF_DEFROST_STATUS): binary_sensor.binary_sensor_schema(
                 icon=ICON_SNOWFLAKE_THERMOMETER,
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
@@ -153,8 +138,7 @@ CONFIG_SCHEMA = cv.All(
                 device_class=DEVICE_CLASS_POWER,
                 state_class=STATE_CLASS_MEASUREMENT,
             ),
-            # The unit's own temperature reading, which the climate entity stops showing while follow me is active
-            # if follow_me_sensor is set
+            # The unit's own temperature reading
             cv.Optional(CONF_INDOOR_TEMPERATURE): sensor.sensor_schema(
                 unit_of_measurement=UNIT_CELSIUS,
                 icon=ICON_THERMOMETER,
@@ -162,20 +146,14 @@ CONFIG_SCHEMA = cv.All(
                 device_class=DEVICE_CLASS_TEMPERATURE,
                 state_class=STATE_CLASS_MEASUREMENT,
             ),
-            # Reported as the current temperature while follow me is active. Must be in °C, like remote_temp.
-            cv.Optional(CONF_FOLLOW_ME_SENSOR): cv.use_id(sensor.Sensor),
             cv.Optional(CONF_ROOM_COMPENSATION): ROOM_COMPENSATION_SCHEMA,
         }
     )
     .extend(uart.UART_DEVICE_SCHEMA)
     .extend(cv.COMPONENT_SCHEMA)
-    .extend(cv.polling_component_schema("2s")),
-    _validate_ir_esphome_version,
-    _validate_follow_me_sensor,
+    .extend(cv.polling_component_schema("2s"))
 )
 
-RemoteTempAction = pioneer_wyt_ns.class_("RemoteTempAction", automation.Action)
-FollowMeOffAction = pioneer_wyt_ns.class_("FollowMeOffAction", automation.Action)
 DisplayToggleAction = pioneer_wyt_ns.class_("DisplayToggleAction", automation.Action)
 BeeperOnAction = pioneer_wyt_ns.class_("BeeperOnAction", automation.Action)
 BeeperOffAction = pioneer_wyt_ns.class_("BeeperOffAction", automation.Action)
@@ -185,21 +163,6 @@ PIONEER_WYT_ACTION_BASE_SCHEMA = cv.Schema(
         cv.GenerateID(CONF_ID): cv.use_id(WytClimate),
     }
 )
-
-PIONEER_WYT_REMOTE_TEMP_MIN = 0  # FIXME
-PIONEER_WYT_REMOTE_TEMP_MAX = 37  # FIXME
-PIONEER_WYT_REMOTE_TEMP_SCHEMA = cv.Schema(
-    {
-        cv.Required(CONF_TEMPERATURE): cv.templatable(cv.temperature),
-        cv.Optional(CONF_BEEPER, default=False): cv.templatable(cv.boolean),
-    }
-)
-PIONEER_WYT_FOLLOW_ME_OFF_SCHEMA = cv.Schema(
-    {
-        cv.Optional(CONF_BEEPER, default=False): cv.templatable(cv.boolean),
-    }
-)
-
 
 def templatize(value):
     if isinstance(value, cv.Schema):
@@ -227,20 +190,6 @@ def register_action(name, type_, schema, synchronous=True):
         return registerer(new_func)
 
     return decorator
-
-
-@register_action("remote_temp", RemoteTempAction, PIONEER_WYT_REMOTE_TEMP_SCHEMA)
-async def remote_temp_to_code(var, config, args):
-    template_ = await cg.templatable(config[CONF_BEEPER], args, cg.bool_)
-    cg.add(var.set_beeper(template_))
-    template_ = await cg.templatable(config[CONF_TEMPERATURE], args, cg.float_)
-    cg.add(var.set_temperature(template_))
-
-
-@register_action("follow_me_off", FollowMeOffAction, PIONEER_WYT_FOLLOW_ME_OFF_SCHEMA)
-async def follow_me_off_to_code(var, config, args):
-    template_ = await cg.templatable(config[CONF_BEEPER], args, cg.bool_)
-    cg.add(var.set_beeper(template_))
 
 
 @register_action(
@@ -276,14 +225,6 @@ async def to_code(config):
     await uart.register_uart_device(var, config)
     cg.add(var.set_beeper(config[CONF_BEEPER]))
     cg.add(var.set_display(config[CONF_DISPLAY]))
-    if CONF_TRANSMITTER_ID in config:
-        cg.add_define("USE_REMOTE_TRANSMITTER")
-        # ESPHome 2026.11+ only compiles the remote_base protocols a config asks for, and this component encodes
-        # pioneer_wyt frames from C++ rather than through a YAML transmit action
-        if hasattr(remote_base, "request_protocol"):
-            remote_base.request_protocol("pioneer_wyt")
-        transmitter_ = await cg.get_variable(config[CONF_TRANSMITTER_ID])
-        cg.add(var.set_transmitter(transmitter_))
     if CONF_DEFROST_STATUS in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_DEFROST_STATUS])
         cg.add(var.set_defrost_binary_sensor(sens))
@@ -302,9 +243,6 @@ async def to_code(config):
     if CONF_INDOOR_TEMPERATURE in config:
         sens = await sensor.new_sensor(config[CONF_INDOOR_TEMPERATURE])
         cg.add(var.set_indoor_temperature_sensor(sens))
-    if CONF_FOLLOW_ME_SENSOR in config:
-        sens = await cg.get_variable(config[CONF_FOLLOW_ME_SENSOR])
-        cg.add(var.set_follow_me_sensor(sens))
     if CONF_ROOM_COMPENSATION in config:
         conf = config[CONF_ROOM_COMPENSATION]
         sens = await cg.get_variable(conf[CONF_SENSOR])
