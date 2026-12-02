@@ -5,7 +5,10 @@
 
 #include "wyt_climate.h"
 #include "esphome/core/log.h"
+#include "esphome/core/version.h"
 
+#include <algorithm>
+#include <cinttypes>
 #include <cfloat>
 #include <cmath>
 #include <cstdlib>
@@ -20,6 +23,8 @@ static const char *const TAG = "pioneer.climate";
 
 void WytClimate::setup() {
   this->set_supported_custom_fan_modes({"Medium-Low", "Medium-High", "Turbo"});
+  if (this->room_sensor_ != nullptr)
+    this->setup_room_compensation_();
   // The first reply initializes the climate state, see read_state_()
   this->send_query_();
 }
@@ -39,11 +44,17 @@ void WytClimate::init_from_state_() {
   }
 
   this->swing_mode = this->get_swing_mode();
-  this->target_temperature = this->get_setpoint();
+  if (this->room_compensation_active_()) {
+    this->ensure_room_target_();
+    this->target_temperature = this->room_target_;
+  } else {
+    this->target_temperature = this->get_setpoint();
+  }
   this->current_temperature = this->get_current_temperature_();
   this->mismatch_polls_ = 0;
 
   this->publish_state();
+  this->publish_room_offset_();
 }
 
 size_t WytClimate::discard_rx_() {
@@ -203,9 +214,11 @@ bool WytClimate::read_state_() {
   }
 
   // 4. Target Temperature (Setpoint Whole + Half)
-  // A resync leaves the target alone while the unit is off so a setpoint chosen ahead of turning it on survives.
-  if ((resync && new_state.power) || new_state.setpoint_whole != old_state.setpoint_whole ||
-      new_state.setpoint_half_digit != old_state.setpoint_half_digit) {
+  // A resync leaves the target alone while the unit is off so a setpoint chosen ahead of turning it on survives. While
+  // room compensation is on, the target is the room temperature to hold rather than the unit's setpoint.
+  if (!this->room_compensation_active_() &&
+      ((resync && new_state.power) || new_state.setpoint_whole != old_state.setpoint_whole ||
+       new_state.setpoint_half_digit != old_state.setpoint_half_digit)) {
     changed = true;
     this->update_property_(this->target_temperature, this->get_setpoint(), changed);
   }
@@ -247,8 +260,9 @@ bool WytClimate::local_state_matches_device_() {
     return false;
   if (this->swing_mode != this->get_swing_mode())
     return false;
-  // The target temperature is only checked while the unit is on, see query_state_()
-  if (this->state_.power && this->target_temperature != this->get_setpoint())
+  // The target temperature is only checked while the unit is on, see query_state_(). With room compensation on, the
+  // target is the room temperature, and the next update sends the setpoint again if a command didn't take.
+  if (this->state_.power && !this->room_compensation_active_() && this->target_temperature != this->get_setpoint())
     return false;
 
   // Mirror the fan mode mapping in query_state_(): a standard mode wins over a custom one
@@ -298,8 +312,13 @@ bool WytClimate::follow_me_active_() const {
 }
 
 float WytClimate::get_current_temperature_() {
-  // While follow me is active the unit regulates on the reading it was sent, not on its own sensor, so report the
-  // room sensor that reading comes from
+  if (this->room_compensation_active_()) {
+    float room = this->room_temperature_();
+    if (!std::isnan(room))
+      return room;
+  }
+  // While follow me is active, report the room sensor the readings come from. In testing the unit gave those readings
+  // little weight (see Follow Me in the README), so this shows what was sent, not what the unit regulates on
   if (this->follow_me_sensor_ != nullptr && this->follow_me_active_() && this->follow_me_sensor_->has_state() &&
       !std::isnan(this->follow_me_sensor_->state))
     return this->follow_me_sensor_->state;
@@ -321,7 +340,15 @@ void WytClimate::refresh() {
     this->switch_to_fan_mode_(this->fan_mode.value());
   this->switch_to_swing_mode_(this->swing_mode);
   this->validate_target_temperature();
-  this->switch_to_setpoint_temperature_();
+  if (this->room_compensation_active_()) {
+    // The target is the room temperature. The unit gets the compensated setpoint for the mode it's going to, or keeps
+    // its own in a mode compensation doesn't cover.
+    auto setpoint = this->compensated_setpoint_(this->mode);
+    if (setpoint.has_value())
+      this->switch_to_setpoint_temperature_(*setpoint);
+  } else {
+    this->switch_to_setpoint_temperature_(this->target_temperature);
+  }
 
   this->send_command();
 }
@@ -367,12 +394,17 @@ void WytClimate::control(const climate::ClimateCall &call) {
   if (call.get_target_temperature().has_value()) {
     this->target_temperature = *call.get_target_temperature();
     validate_target_temperature();
+    if (this->room_compensation_active_()) {
+      this->room_target_ = this->target_temperature;
+      this->save_room_target_();
+    }
   }
 
   // make any changes happen
   this->refresh();
 
   if (this->mode != previous_mode) {
+    this->publish_room_offset_();
     // Keep the reported action consistent with the new mode until the next poll reports what the unit is actually
     // doing. The compressor takes a while to (re)start, so anything other than off is reported as idle for now.
     if (this->mode == climate::CLIMATE_MODE_OFF) {
@@ -560,15 +592,195 @@ void WytClimate::switch_to_swing_mode_(climate::ClimateSwingMode swing_mode) {
   this->swing_mode = swing_mode;
 }
 
-void WytClimate::switch_to_setpoint_temperature_() {
-  if (this->target_temperature == this->get_setpoint()) {
-    ESP_LOGD(TAG, "Already set to target temperature %.1f", this->target_temperature);
+void WytClimate::switch_to_setpoint_temperature_(float temp_c) {
+  if (temp_c == this->get_setpoint()) {
+    ESP_LOGD(TAG, "Already set to target temperature %.1f", temp_c);
     return;
   }
-  this->set_temperature_(command, this->target_temperature);
+  this->set_temperature_(this->command, temp_c);
 }
 
-void WytClimate::dump_config() { LOG_CLIMATE("", "WytClimate", this); }
+void WytClimate::dump_config() {
+  LOG_CLIMATE("", "WytClimate", this);
+  if (this->room_sensor_ != nullptr) {
+    ESP_LOGCONFIG(TAG,
+                  "  Room compensation:\n"
+                  "    Update interval: %" PRIu32 " s\n"
+                  "    Kp: %.3f\n"
+                  "    Ki: %.3f per hour\n"
+                  "    Deadband: %.2f°C\n"
+                  "    Room target: %.2f°C\n"
+                  "    Heat offset: %+.2f°C\n"
+                  "    Cool offset: %+.2f°C",
+                  this->room_update_interval_ms_ / 1000, this->room_kp_, this->room_ki_, this->room_deadband_,
+                  this->room_target_, this->heat_offset_, this->cool_offset_);
+    LOG_SWITCH("    ", "Switch", this->room_switch_);
+    LOG_SENSOR("    ", "Offset", this->room_offset_sensor_);
+  }
+}
+
+void WytClimate::setup_room_compensation_() {
+  this->room_sensor_->add_on_state_callback([this](float) { this->room_temp_updated_ms_ = millis(); });
+
+  // The learned offsets are keyed on the configured starting ones, so changing those in the config starts over
+  uint32_t heat_bits, cool_bits;
+  memcpy(&heat_bits, &this->heat_offset_, sizeof(heat_bits));
+  memcpy(&cool_bits, &this->cool_offset_, sizeof(cool_bits));
+  uint32_t offsets_key = fnv1_hash_extend(fnv1_hash_extend(WYT_ROOM_PREF_KEY, heat_bits), cool_bits);
+#if ESPHOME_VERSION_CODE >= VERSION_CODE(2026, 7, 0)
+  this->room_target_pref_ = this->make_entity_preference<float>(WYT_ROOM_PREF_KEY);
+  this->room_offsets_pref_ = this->make_entity_preference<RoomOffsets>(offsets_key);
+#else
+  uint32_t hash = this->get_preference_hash();
+  this->room_target_pref_ = global_preferences->make_preference<float>(hash ^ WYT_ROOM_PREF_KEY);
+  this->room_offsets_pref_ = global_preferences->make_preference<RoomOffsets>(hash ^ offsets_key);
+#endif
+
+  float target;
+  if (this->room_target_pref_.load(&target) && !std::isnan(target))
+    this->room_target_ = target;
+  RoomOffsets offsets;
+  if (this->room_offsets_pref_.load(&offsets) && !std::isnan(offsets.heat) && !std::isnan(offsets.cool)) {
+    this->heat_offset_ = offsets.heat;
+    this->cool_offset_ = offsets.cool;
+  }
+
+  if (this->room_switch_ != nullptr) {
+    this->room_enabled_ = this->room_switch_->get_initial_state_with_restore_mode().value_or(true);
+    this->room_switch_->publish_state(this->room_enabled_);
+  }
+
+  this->set_interval("room_compensation", this->room_update_interval_ms_,
+                     [this]() { this->room_compensation_update_(); });
+}
+
+void WytClimate::set_room_compensation_enabled(bool enabled) {
+  if (this->room_switch_ != nullptr)
+    this->room_switch_->publish_state(enabled);
+  if (enabled == this->room_enabled_)
+    return;
+  this->room_enabled_ = enabled;
+  ESP_LOGI(TAG, "Room compensation %s", enabled ? "on" : "off");
+  // Before the first state read, init_from_state_() picks this up
+  if (!this->have_state_)
+    return;
+
+  if (enabled) {
+    this->ensure_room_target_();
+    this->target_temperature = this->room_target_;
+    this->publish_room_offset_();
+    this->apply_compensated_setpoint_();
+  } else {
+    // The unit keeps the setpoint it was last given, and the climate goes back to showing it
+    this->target_temperature = this->get_setpoint();
+  }
+  this->mismatch_polls_ = 0;
+  this->current_temperature = this->get_current_temperature_();
+  this->publish_state();
+}
+
+float WytClimate::room_temperature_() const {
+  if (this->room_sensor_ == nullptr || !this->room_sensor_->has_state() || std::isnan(this->room_sensor_->state) ||
+      millis() - this->room_temp_updated_ms_ > WYT_ROOM_TEMP_MAX_AGE_MS)
+    return NAN;
+  return this->room_sensor_->state;
+}
+
+float *WytClimate::room_offset_for_(climate::ClimateMode mode) {
+  switch (mode) {
+    case climate::CLIMATE_MODE_HEAT:
+      return &this->heat_offset_;
+    case climate::CLIMATE_MODE_COOL:
+      return &this->cool_offset_;
+    default:
+      return nullptr;
+  }
+}
+
+void WytClimate::clamp_room_offset_(float &offset) const {
+  float low = std::max(-WYT_ROOM_OFFSET_LIMIT_C, WYT_SETPOINT_MIN_C - this->room_target_);
+  float high = std::min(WYT_ROOM_OFFSET_LIMIT_C, WYT_SETPOINT_MAX_C - this->room_target_);
+  // A target outside the unit's range leaves no room either way, so pin the offset to the near edge
+  if (low > high)
+    low = high;
+  offset = std::clamp(offset, low, high);
+}
+
+optional<float> WytClimate::compensated_setpoint_(climate::ClimateMode mode, bool hold) {
+  float *offset = this->room_offset_for_(mode);
+  if (!this->room_compensation_active_() || offset == nullptr || std::isnan(this->room_target_))
+    return {};
+  float setpoint = this->room_target_ + *offset;
+  // Without a current room reading the P term is left out. The learned offset still applies, so a new target takes
+  // effect either way.
+  float room = this->room_temperature_();
+  if (!std::isnan(room))
+    setpoint += this->room_kp_ * (this->room_target_ - room);
+  setpoint = std::clamp(setpoint, WYT_SETPOINT_MIN_C, WYT_SETPOINT_MAX_C);
+  float current = this->get_setpoint();
+  if (hold && std::fabs(setpoint - current) <= 0.25f + WYT_ROOM_SETPOINT_HYSTERESIS_C)
+    return current;
+  // The unit takes half degrees
+  return roundf(setpoint * 2.0f) / 2.0f;
+}
+
+void WytClimate::ensure_room_target_() {
+  if (!std::isnan(this->room_target_))
+    return;
+  // Turning compensation on for the first time starts from the room temperature the unit's setpoint already aims at
+  float *offset = this->room_offset_for_(this->get_mode());
+  float start = this->get_setpoint() - (offset != nullptr ? *offset : this->heat_offset_);
+  this->room_target_ = roundf(start * 2.0f) / 2.0f;
+  ESP_LOGI(TAG, "Room compensation: starting with a room target of %.1f°C", this->room_target_);
+  this->save_room_target_();
+}
+
+void WytClimate::room_compensation_update_() {
+  float *offset = this->room_offset_for_(this->mode);
+  if (!this->have_state_ || !this->room_compensation_active_() || offset == nullptr)
+    return;
+
+  float room = this->room_temperature_();
+  if (std::isnan(room)) {
+    ESP_LOGW(TAG, "Room compensation: no current room temperature, holding the offset at %+.2f°C", *offset);
+  } else {
+    float error = this->room_target_ - room;
+    if (std::fabs(error) > this->room_deadband_) {
+      // ki is per hour, so the offset learns at the same rate whatever the update interval
+      *offset += this->room_ki_ * error * (this->room_update_interval_ms_ / 3600000.0f);
+      this->clamp_room_offset_(*offset);
+      this->save_room_offsets_();
+    }
+    ESP_LOGD(TAG, "Room compensation: room %.2f°C, target %.2f°C, offset %+.2f°C, P term %+.2f°C", room,
+             this->room_target_, *offset, this->room_kp_ * error);
+  }
+  this->publish_room_offset_();
+  this->apply_compensated_setpoint_();
+}
+
+void WytClimate::apply_compensated_setpoint_() {
+  auto setpoint = this->compensated_setpoint_(this->mode, true);
+  if (!setpoint.has_value() || *setpoint == this->get_setpoint())
+    return;
+  float room = this->room_temperature_();
+  ESP_LOGI(TAG, "Room compensation: setting the unit to %.1f°C (room %.2f°C, target %.2f°C, offset %+.2f°C)",
+           *setpoint, room, this->room_target_, *this->room_offset_for_(this->mode));
+  // refresh() works the setpoint out again without the hold, which gives the same half degree once it's moved this far
+  this->refresh();
+}
+
+void WytClimate::publish_room_offset_() {
+  float *offset = this->room_offset_for_(this->mode);
+  if (this->room_offset_sensor_ != nullptr && this->room_compensation_active_() && offset != nullptr)
+    this->room_offset_sensor_->publish_state(*offset);
+}
+
+void WytClimate::save_room_target_() { this->room_target_pref_.save(&this->room_target_); }
+
+void WytClimate::save_room_offsets_() {
+  RoomOffsets offsets{this->heat_offset_, this->cool_offset_};
+  this->room_offsets_pref_.save(&offsets);
+}
 
 uint8_t WytClimate::checksum(const SetCommand &command) {
   uint8_t result = 0;
