@@ -57,6 +57,7 @@ size_t WytClimate::discard_rx_() {
   uint8_t byte;
   while (this->available() && this->read_byte(&byte))
     discarded++;
+  this->rx_len_ = 0;
   return discarded;
 }
 
@@ -80,7 +81,7 @@ void WytClimate::send_query_() {
 void WytClimate::loop() {
   if (this->awaiting_reply_ != PendingReply::None) {
     uint32_t elapsed = millis() - this->request_sent_ms_;
-    if (this->available() >= WYT_QUERY_RESPONSE_SIZE) {
+    if (this->read_frame_()) {
       PendingReply reply = this->awaiting_reply_;
       this->awaiting_reply_ = PendingReply::None;
       ESP_LOGV(TAG, "Reply arrived after %u ms", (unsigned) elapsed);
@@ -90,10 +91,14 @@ void WytClimate::loop() {
         // The unit answers a command with a status frame too. The next query reads the new state instead.
         this->discard_rx_();
       }
+      this->rx_len_ = 0;
     } else if (elapsed >= WYT_REPLY_TIMEOUT_MS) {
       ESP_LOGW(TAG, "No reply to the last %s after %u ms",
                this->awaiting_reply_ == PendingReply::Query ? "status query" : "command", (unsigned) elapsed);
+      if (this->rx_len_ > 0)
+        ESP_LOGW(TAG, "Gave up on a partial frame of %u bytes", (unsigned) this->rx_len_);
       this->awaiting_reply_ = PendingReply::None;
+      this->rx_len_ = 0;
     } else {
       return;
     }
@@ -103,36 +108,64 @@ void WytClimate::loop() {
     this->write_command_();
 }
 
-bool WytClimate::read_state_() {
-  static uint8_t buf_state_[WYT_QUERY_RESPONSE_SIZE];
-  if (!this->read_array(buf_state_, WYT_QUERY_RESPONSE_SIZE))
-    return false;
+// Collects bytes into rx_buf_ until one whole frame is in, sized by the length byte in its header. Returns true
+// once a complete status frame is waiting in rx_buf_, and leaves any bytes after it in the UART buffer.
+bool WytClimate::read_frame_() {
+  uint8_t byte;
+  while (this->available() && this->read_byte(&byte)) {
+    if (this->rx_len_ == 0 && byte != 0xBB)
+      continue;  // Skip anything before a frame's magic byte
+    this->rx_buf_[this->rx_len_++] = byte;
+    if (this->rx_len_ <= WYT_LENGTH_INDEX)
+      continue;
 
-  if (buf_state_[0] != 0xBB) {
-    ESP_LOGW(TAG, "Invalid response header: 0x%x", buf_state_[0]);
-    this->discard_rx_();
+    size_t frame_len = WYT_HEADER_SIZE + this->rx_buf_[WYT_LENGTH_INDEX] + 1;
+    if (frame_len > WYT_MAX_FRAME_SIZE) {
+      ESP_LOGW(TAG, "Frame length %u is too long, resyncing", (unsigned) frame_len);
+      this->rx_len_ = 0;
+      continue;
+    }
+    if (this->rx_len_ < frame_len)
+      continue;
+
+    // A whole frame is in. Keep it if it's a status frame long enough to decode, otherwise drop it and keep looking.
+    if (this->rx_buf_[3] == WYT_STATUS_COMMAND && frame_len >= WYT_QUERY_RESPONSE_SIZE)
+      return true;
+    ESP_LOGD(TAG, "Ignoring frame: command 0x%02x, %u bytes", this->rx_buf_[3], (unsigned) frame_len);
+    this->rx_len_ = 0;
+  }
+  return false;
+}
+
+bool WytClimate::read_state_() {
+  const uint8_t *buf_state_ = this->rx_buf_;
+  const size_t len = this->rx_len_;
+
+  // Check before copying into raw_state_, so a corrupt frame doesn't show up as changes in the next good one's log
+  uint8_t checksum = buf_state_[len - 1];
+  uint8_t expected = this->response_checksum(buf_state_, len);
+  if (checksum != expected) {
+    ESP_LOGW(TAG, "Checksum mismatch: 0x%x != 0x%x", checksum, expected);
     return false;
   }
 
-  // Check before copying into raw_state_, so a corrupt frame doesn't show up as changes in the next good one's log
-  uint8_t checksum = buf_state_[WYT_QUERY_RESPONSE_SIZE - 1];
-  if (checksum != this->response_checksum(buf_state_)) {
-    ESP_LOGW(TAG, "Checksum mismatch: 0x%x != 0x%x", checksum, this->response_checksum(buf_state_));
-    return false;
+  if (len != this->last_frame_len_) {
+    ESP_LOGI(TAG, "Status frames are %u bytes (payload length 0x%02x)", (unsigned) len, buf_state_[WYT_LENGTH_INDEX]);
+    this->last_frame_len_ = len;
   }
 
   bool state_changed = false;                          // FIXME: Cleanup
-  for (int i = 0; i < WYT_QUERY_RESPONSE_SIZE; i++) {  // FIXME: Copy the whole array at once later instead of looping
+  for (size_t i = 0; i < len; i++) {  // FIXME: Copy the whole array at once later instead of looping
     if (i != 18 && i != 30 && i != 34 && i != 35 && i != 36 && i != 37 && i != 38 && i != 39 && i != 45 && i != 46 &&
-        i != 60 && this->raw_state_[i] != buf_state_[i]) {
-      ESP_LOGI(TAG, "State changed at %d: 0x%x -> 0x%x", i, this->raw_state_[i], buf_state_[i]);
+        i != 60 && i != len - 1 && this->raw_state_[i] != buf_state_[i]) {
+      ESP_LOGI(TAG, "State changed at %u: 0x%x -> 0x%x", (unsigned) i, this->raw_state_[i], buf_state_[i]);
       state_changed = true;
     }
     this->raw_state_[i] = buf_state_[i];
   }
   if (state_changed) {
-    char hex_buf[format_hex_pretty_size(WYT_QUERY_RESPONSE_SIZE)];
-    ESP_LOGI(TAG, "Response: %s", format_hex_pretty_to(hex_buf, buf_state_, WYT_QUERY_RESPONSE_SIZE, '.'));
+    char hex_buf[format_hex_pretty_size(WYT_MAX_FRAME_SIZE)];
+    ESP_LOGI(TAG, "Response: %s", format_hex_pretty_to(hex_buf, buf_state_, len, '.'));
   }
 
   StateResponse new_state = response_from_bytes(this->raw_state_);
@@ -890,10 +923,10 @@ StateResponse WytClimate::response_from_bytes(const uint8_t buffer[WYT_QUERY_RES
   return response;
 }
 
-uint8_t WytClimate::response_checksum(const uint8_t buffer[WYT_QUERY_RESPONSE_SIZE]) {
+uint8_t WytClimate::response_checksum(const uint8_t *buffer, size_t len) {
   uint8_t result = 0;
-  // Skip the magic byte
-  for (size_t i = 0; i < WYT_QUERY_RESPONSE_SIZE - 1; ++i) {
+  // XOR of every byte before the checksum, magic byte included
+  for (size_t i = 0; i + 1 < len; ++i) {
     result ^= buffer[i];
   }
   return result;

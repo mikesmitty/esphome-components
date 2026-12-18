@@ -18,7 +18,13 @@ static const uint8_t WYT_QUERY_COMMAND[8] = {0xBB, 0x00, 0x01, 0x04, 0x02, 0x01,
 
 static const uint8_t WYT_HEADER_SIZE = 5;
 static const uint8_t WYT_QUERY_COMMAND_SIZE = 8;
+// Size of the status frame the StateResponse fields are decoded from. Units with newer firmware send a longer frame
+// (payload length 0x3E instead of 0x37) that starts with the same fields and adds bytes at the end, so the real frame
+// size is taken from the length byte in the header.
 static const uint8_t WYT_QUERY_RESPONSE_SIZE = 61;
+static const uint8_t WYT_LENGTH_INDEX = 4;
+static const uint8_t WYT_STATUS_COMMAND = 0x04;
+static const uint8_t WYT_MAX_FRAME_SIZE = 128;
 static const uint8_t WYT_STATE_COMMAND_SIZE = 35;
 // Consecutive polls where the unit disagrees with the commanded settings before local state is resynced from the unit
 static const uint8_t WYT_RESYNC_MISMATCH_POLLS = 2;
@@ -385,7 +391,11 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
 
  protected:
   // The current state of the climate device
-  uint8_t raw_state_[WYT_QUERY_RESPONSE_SIZE];
+  uint8_t raw_state_[WYT_MAX_FRAME_SIZE]{};
+  // The frame being received, and how many of its bytes are in so far
+  uint8_t rx_buf_[WYT_MAX_FRAME_SIZE];
+  size_t rx_len_{0};
+  size_t last_frame_len_{0};
   StateResponse state_;
   bool enable_beeper_{false};
   bool enable_display_{true};
@@ -501,6 +511,7 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   // Discard anything left in the RX buffer and ask the unit for its state. loop() reads the reply.
   void send_query_();
   // Read the reply to the last query and update the climate state from it
+  bool read_frame_();
   bool read_state_();
   // Set every climate property from the unit's state, used for the first reply after boot
   void init_from_state_();
@@ -509,7 +520,7 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   bool local_state_matches_device_();
 
   StateResponse response_from_bytes(const uint8_t buffer[WYT_QUERY_RESPONSE_SIZE]);
-  uint8_t response_checksum(const uint8_t buffer[WYT_QUERY_RESPONSE_SIZE]);
+  uint8_t response_checksum(const uint8_t *buffer, size_t len);
 
   // Checksum message data with XOR
   uint8_t checksum(const SetCommand &command);
