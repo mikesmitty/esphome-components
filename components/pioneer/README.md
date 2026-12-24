@@ -172,6 +172,10 @@ sensor:
 - **Small changes don't move the setpoint.** The unit takes half degrees, so the computed setpoint is rounded. To keep
   sensor noise from flipping the unit between two half degrees every update, an update only moves it once the computed
   value is 0.1°C past the halfway point. A change to the room target or the mode takes effect right away.
+- **The offset doesn't learn while the room coasts.** When the unit is idle and the room is past the target on the
+  side that asks for less (warmer than the target in heat, cooler in cool), the offset holds. Turning the target down
+  leaves the room above it until it cools off, and learning from that would wind the offset down far enough that the
+  unit stays off for hours once the target goes back up.
 - **If the room sensor drops out, compensation holds.** When the sensor is unavailable or hasn't reported for 20
   minutes, the offset stops learning and the P term is left out. A new room target still takes effect with the offset
   learned so far. The climate entity shows the unit's own reading until the sensor is back.
