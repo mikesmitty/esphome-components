@@ -428,8 +428,9 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   // hold. The unit is set to that, plus a learned offset for the mode (the I term), plus kp times how far the room is
   // off target (the P term). The P term pushes harder the further off the room is and goes to zero once it's there.
   // Every update the offset moves by ki times how far the room is off target, unless that's within the deadband, so it
-  // learns how much warmer than the room the unit's sensor reads. Only heat and cool are compensated; in other modes
-  // the unit keeps its setpoint.
+  // learns how much warmer than the room the unit's sensor reads. It holds while the unit is idle with the room past
+  // the target, see room_compensation_update_(). Only heat and cool are compensated; in other modes the unit keeps its
+  // setpoint.
   sensor::Sensor *room_sensor_{nullptr};
   switch_::Switch *room_switch_{nullptr};
   sensor::Sensor *room_offset_sensor_{nullptr};
@@ -455,6 +456,8 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   void setup_room_compensation_();
   // The room sensor's reading, or NAN if it has none or it's older than WYT_ROOM_TEMP_MAX_AGE_MS
   float room_temperature_() const;
+  // Whether the compressor is running in heat or cool, as get_action() reports it
+  bool unit_running_();
   // The offset for the given mode, or nullptr for a mode that isn't compensated
   float *room_offset_for_(climate::ClimateMode mode);
   // Keep the offset within WYT_ROOM_OFFSET_LIMIT_C and within what keeps the setpoint in the unit's range, so it can't

@@ -663,6 +663,11 @@ float WytClimate::room_temperature_() const {
   return this->room_sensor_->state;
 }
 
+bool WytClimate::unit_running_() {
+  auto action = this->get_action();
+  return action == climate::CLIMATE_ACTION_HEATING || action == climate::CLIMATE_ACTION_COOLING;
+}
+
 float *WytClimate::room_offset_for_(climate::ClimateMode mode) {
   switch (mode) {
     case climate::CLIMATE_MODE_HEAT:
@@ -722,7 +727,15 @@ void WytClimate::room_compensation_update_() {
     ESP_LOGW(TAG, "Room compensation: no current room temperature, holding the offset at %+.2f°C", *offset);
   } else {
     float error = this->room_target_ - room;
-    if (std::fabs(error) > this->room_deadband_) {
+    // The unit can't do less than stop. While it's idle with the room past the target on the side that asks for less
+    // (above it in heat, below it in cool), the room is just coasting, which says nothing about how far off the unit's
+    // sensor reads. Learning from it would wind the offset down, and the unit would then stay off long after the room
+    // dropped back below the target.
+    bool coasting = !this->unit_running_() && ((this->mode == climate::CLIMATE_MODE_HEAT && error < 0) ||
+                                               (this->mode == climate::CLIMATE_MODE_COOL && error > 0));
+    if (coasting) {
+      ESP_LOGD(TAG, "Room compensation: unit idle with the room past the target, holding the offset");
+    } else if (std::fabs(error) > this->room_deadband_) {
       // ki is per hour, so the offset learns at the same rate whatever the update interval
       *offset += this->room_ki_ * error * (this->room_update_interval_ms_ / 3600000.0f);
       this->clamp_room_offset_(*offset);
