@@ -40,6 +40,7 @@ CONF_ROOM_COMPENSATION = "room_compensation"
 CONF_KP = "kp"
 CONF_KI = "ki"
 CONF_DEADBAND = "deadband"
+CONF_TARGET_CHANGE_HOLD = "target_change_hold"
 CONF_HEAT_OFFSET = "heat_offset"
 CONF_COOL_OFFSET = "cool_offset"
 CONF_SWITCH = "switch"
@@ -79,6 +80,10 @@ ROOM_COMPENSATION_SCHEMA = cv.Schema(
         cv.Optional(CONF_DEADBAND, default=0.15): cv.All(
             cv.temperature_delta, cv.float_range(min=0)
         ),
+        # After a target change, the offset holds until the room reaches it or this long has passed
+        cv.Optional(
+            CONF_TARGET_CHANGE_HOLD, default="2h"
+        ): cv.positive_time_period_milliseconds,
         # Starting offsets from the room target to the unit's setpoint, until learned ones are saved
         cv.Optional(CONF_HEAT_OFFSET, default=4.0): cv.temperature_delta,
         cv.Optional(CONF_COOL_OFFSET, default=2.0): cv.temperature_delta,
@@ -251,6 +256,11 @@ async def to_code(config):
         cg.add(var.set_room_compensation_kp(conf[CONF_KP]))
         cg.add(var.set_room_compensation_ki(conf[CONF_KI]))
         cg.add(var.set_room_compensation_deadband(conf[CONF_DEADBAND]))
+        cg.add(
+            var.set_room_compensation_target_change_hold(
+                conf[CONF_TARGET_CHANGE_HOLD]
+            )
+        )
         cg.add(
             var.set_room_compensation_initial_offsets(
                 conf[CONF_HEAT_OFFSET], conf[CONF_COOL_OFFSET]
