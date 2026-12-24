@@ -185,7 +185,9 @@ sensor:
   learned so far. The climate entity shows the unit's own reading until the sensor is back.
 - **The first run starts from the unit's setpoint.** With no saved room target, the target starts at the unit's
   setpoint minus the offset. If the room isn't at that temperature, the P term moves the setpoint from there.
-- **There are limits.** The offset is kept within ±8°C, and the unit's setpoint within 16–31°C.
+- **There are limits.** The unit's setpoint is kept within 16–31°C, the range the unit takes, and the offset within
+  what keeps it there. In the cold the offset can reach the 31°C setpoint on its own, so the unit gets its highest
+  setpoint while the room is on target, not only once it has dropped far enough below for the P term to add the rest.
 
 ## Actions
 

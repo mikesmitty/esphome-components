@@ -709,8 +709,8 @@ float *WytClimate::room_offset_for_(climate::ClimateMode mode) {
 }
 
 void WytClimate::clamp_room_offset_(float &offset) const {
-  float low = std::max(-WYT_ROOM_OFFSET_LIMIT_C, WYT_SETPOINT_MIN_C - this->room_target_);
-  float high = std::min(WYT_ROOM_OFFSET_LIMIT_C, WYT_SETPOINT_MAX_C - this->room_target_);
+  float low = WYT_SETPOINT_MIN_C - this->room_target_;
+  float high = WYT_SETPOINT_MAX_C - this->room_target_;
   // A target outside the unit's range leaves no room either way, so pin the offset to the near edge
   if (low > high)
     low = high;

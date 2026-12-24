@@ -25,12 +25,11 @@ static const uint8_t WYT_RESYNC_MISMATCH_POLLS = 2;
 // How long to wait for the unit to answer a query or command before giving up on the reply. It normally starts
 // answering ~200 ms after the request.
 static const uint32_t WYT_REPLY_TIMEOUT_MS = 1000;
-// Room compensation: the setpoint range the unit takes, the furthest the offset may go either way, how far past the
-// halfway point between two half degrees the computed setpoint has to get before an update moves the unit to the
-// other one, and how old a room reading can be and still be used
+// Room compensation: the setpoint range the unit takes, how far past the halfway point between two half degrees the
+// computed setpoint has to get before an update moves the unit to the other one, and how old a room reading can be and
+// still be used
 static const float WYT_SETPOINT_MIN_C = 16.0f;
 static const float WYT_SETPOINT_MAX_C = 31.0f;
-static const float WYT_ROOM_OFFSET_LIMIT_C = 8.0f;
 static const float WYT_ROOM_SETPOINT_HYSTERESIS_C = 0.1f;
 static const uint32_t WYT_ROOM_TEMP_MAX_AGE_MS = 20 * 60 * 1000;
 // Mixed into the climate's preference hash for the room compensation preferences
@@ -473,8 +472,8 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   bool unit_running_();
   // The offset for the given mode, or nullptr for a mode that isn't compensated
   float *room_offset_for_(climate::ClimateMode mode);
-  // Keep the offset within WYT_ROOM_OFFSET_LIMIT_C and within what keeps the setpoint in the unit's range, so it can't
-  // wind up while the setpoint sits at a limit
+  // Keep the offset within what keeps the setpoint in the unit's range, so it can reach the unit's highest and lowest
+  // setpoints without the P term, but can't wind up while the setpoint sits at a limit
   void clamp_room_offset_(float &offset) const;
   // The setpoint to give the unit in the given mode, or nothing if compensation leaves the setpoint alone. With hold,
   // the unit's current setpoint is kept until the computed one is WYT_ROOM_SETPOINT_HYSTERESIS_C past the halfway
