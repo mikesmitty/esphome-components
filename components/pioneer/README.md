@@ -151,6 +151,10 @@ sensor:
   and then overshoots. It's per hour, so changing `update_interval` doesn't change it.
 - **deadband** (*Optional*, temperature difference): The offset doesn't learn while the room is this close to the
   target, so sensor noise doesn't keep it creeping. Defaults to `0.15°C`.
+- **target_change_hold** (*Optional*, [Time](https://esphome.io/guides/configuration-types#time)): After the target
+  changes, the offset doesn't learn until the room reaches the new target, or for at most this long. The P term moves
+  the room there on its own, so the offset doesn't build up during the warm-up and overshoot. Defaults to `2h`. Set it
+  to `0s` to learn right away.
 - **heat_offset** (*Optional*, temperature difference): The heat offset to start from, until a learned one is saved.
   Defaults to `4°C`. Changing this or `cool_offset` starts the learning over.
 - **cool_offset** (*Optional*, temperature difference): The cool offset to start from. Defaults to `2°C`.

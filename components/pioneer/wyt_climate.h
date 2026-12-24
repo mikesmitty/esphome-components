@@ -335,6 +335,8 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   // Per hour
   void set_room_compensation_ki(float ki) { this->room_ki_ = ki; }
   void set_room_compensation_deadband(float deadband) { this->room_deadband_ = deadband; }
+  // 0 to learn right after a target change
+  void set_room_compensation_target_change_hold(uint32_t hold_ms) { this->room_target_hold_ms_ = hold_ms; }
   void set_room_compensation_initial_offsets(float heat, float cool) {
     this->heat_offset_ = heat;
     this->cool_offset_ = cool;
@@ -429,8 +431,8 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   // off target (the P term). The P term pushes harder the further off the room is and goes to zero once it's there.
   // Every update the offset moves by ki times how far the room is off target, unless that's within the deadband, so it
   // learns how much warmer than the room the unit's sensor reads. It holds while the unit is idle with the room past
-  // the target, see room_compensation_update_(). Only heat and cool are compensated; in other modes the unit keeps its
-  // setpoint.
+  // the target, and after a target change until the room gets there, see room_compensation_update_(). Only heat and
+  // cool are compensated; in other modes the unit keeps its setpoint.
   sensor::Sensor *room_sensor_{nullptr};
   switch_::Switch *room_switch_{nullptr};
   sensor::Sensor *room_offset_sensor_{nullptr};
@@ -439,6 +441,12 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   // °C added to the offset per hour, per °C the room is off target
   float room_ki_{0.24f};
   float room_deadband_{0.15f};
+  // After a target change the offset holds until the room reaches the new target, or for at most this long. The P term
+  // alone moves the room to a new target, so the offset doesn't build up during the warm-up or cool-off and overshoot.
+  uint32_t room_target_hold_ms_{2 * 60 * 60 * 1000};
+  // Which way the last target change moved the target, +1 up or -1 down, or 0 once the hold is over
+  int8_t room_target_step_{0};
+  uint32_t room_target_changed_ms_{0};
   bool room_enabled_{true};
   // The room temperature to hold in °C. NAN until set, or until the first state read derives it from the unit's
   // setpoint.
@@ -456,6 +464,11 @@ class WytClimate : public climate::Climate, public PollingComponent, public uart
   void setup_room_compensation_();
   // The room sensor's reading, or NAN if it has none or it's older than WYT_ROOM_TEMP_MAX_AGE_MS
   float room_temperature_() const;
+  // Start holding the offset after the room target changed from previous
+  void start_room_target_hold_(float previous);
+  // Whether the offset is still holding after a target change. Ends the hold once the room reaches the new target, by
+  // error (target minus room), or once room_target_hold_ms_ has passed.
+  bool room_target_held_(float error);
   // Whether the compressor is running in heat or cool, as get_action() reports it
   bool unit_running_();
   // The offset for the given mode, or nullptr for a mode that isn't compensated

@@ -372,8 +372,10 @@ void WytClimate::control(const climate::ClimateCall &call) {
     this->target_temperature = *call.get_target_temperature();
     validate_target_temperature();
     if (this->room_compensation_active_()) {
+      float previous = this->room_target_;
       this->room_target_ = this->target_temperature;
       this->save_room_target_();
+      this->start_room_target_hold_(previous);
     }
   }
 
@@ -586,11 +588,12 @@ void WytClimate::dump_config() {
                   "    Kp: %.3f\n"
                   "    Ki: %.3f per hour\n"
                   "    Deadband: %.2f°C\n"
+                  "    Target change hold: %" PRIu32 " min\n"
                   "    Room target: %.2f°C\n"
                   "    Heat offset: %+.2f°C\n"
                   "    Cool offset: %+.2f°C",
                   this->room_update_interval_ms_ / 1000, this->room_kp_, this->room_ki_, this->room_deadband_,
-                  this->room_target_, this->heat_offset_, this->cool_offset_);
+                  this->room_target_hold_ms_ / 60000, this->room_target_, this->heat_offset_, this->cool_offset_);
     LOG_SWITCH("    ", "Switch", this->room_switch_);
     LOG_SENSOR("    ", "Offset", this->room_offset_sensor_);
   }
@@ -661,6 +664,32 @@ float WytClimate::room_temperature_() const {
       millis() - this->room_temp_updated_ms_ > WYT_ROOM_TEMP_MAX_AGE_MS)
     return NAN;
   return this->room_sensor_->state;
+}
+
+void WytClimate::start_room_target_hold_(float previous) {
+  if (this->room_target_hold_ms_ == 0 || std::isnan(previous) || this->room_target_ == previous)
+    return;
+  this->room_target_step_ = this->room_target_ > previous ? 1 : -1;
+  this->room_target_changed_ms_ = millis();
+}
+
+bool WytClimate::room_target_held_(float error) {
+  if (this->room_target_step_ == 0)
+    return false;
+  // Reached once the room is within the deadband of the new target or past it. error is positive below the target,
+  // so after a step down it's negative until the room gets there.
+  if (this->room_target_step_ * error <= this->room_deadband_) {
+    ESP_LOGD(TAG, "Room compensation: room reached the new target, learning again");
+    this->room_target_step_ = 0;
+    return false;
+  }
+  if (millis() - this->room_target_changed_ms_ >= this->room_target_hold_ms_) {
+    ESP_LOGD(TAG, "Room compensation: room hasn't reached the new target in %" PRIu32 " min, learning again",
+             this->room_target_hold_ms_ / 60000);
+    this->room_target_step_ = 0;
+    return false;
+  }
+  return true;
 }
 
 bool WytClimate::unit_running_() {
@@ -735,6 +764,8 @@ void WytClimate::room_compensation_update_() {
                                                (this->mode == climate::CLIMATE_MODE_COOL && error > 0));
     if (coasting) {
       ESP_LOGD(TAG, "Room compensation: unit idle with the room past the target, holding the offset");
+    } else if (this->room_target_held_(error)) {
+      ESP_LOGD(TAG, "Room compensation: waiting for the room to reach the new target, holding the offset");
     } else if (std::fabs(error) > this->room_deadband_) {
       // ki is per hour, so the offset learns at the same rate whatever the update interval
       *offset += this->room_ki_ * error * (this->room_update_interval_ms_ / 3600000.0f);
