@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.0](https://github.com/mikesmitty/esphome-components/compare/pioneer-v0.6.0...pioneer-v0.7.0) (2026-12-25)
+
+
+### Features
+
+* **pioneer:** hold the room compensation offset after a target change ([01f92aa](https://github.com/mikesmitty/esphome-components/commit/01f92aa4f1cb088961baae78d8b1a9b96c2c88ee))
+* **pioneer:** let the room compensation offset reach the unit's setpoint limits ([9edf4f6](https://github.com/mikesmitty/esphome-components/commit/9edf4f6626e109fd89a4c8579486f3cb5605c507))
+
+
+### Bug Fixes
+
+* **pioneer:** hold the room compensation offset while the room coasts ([8527775](https://github.com/mikesmitty/esphome-components/commit/85277752a94611729676a3bc50d20ab1d62a1988))
+
 ## [0.6.0](https://github.com/mikesmitty/esphome-components/compare/pioneer-v0.5.0...pioneer-v0.6.0) (2026-12-02)
 
 
